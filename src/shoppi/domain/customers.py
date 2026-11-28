@@ -8,7 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 
-from shoppi.core.commands import Conflict, Ctx, IdArg, Invalid, command, patch, query
+from shoppi.core.commands import Conflict, Ctx, IdArg, Invalid, command, forget_rows, patch, query
 from shoppi.core.timeutil import normalize_phone
 from shoppi.db.models import Call, Customer, Vehicle, WorkOrder
 
@@ -181,15 +181,18 @@ def customers_delete_preview(ctx: Ctx, args: IdArg) -> dict:
 @command("customers.delete", vertical="customers", managers_only=True, agent=False,
          description="Permanently delete a customer with their vehicles, work orders and phone calls. Owners and advisors only.")
 def customers_delete(ctx: Ctx, args: IdArg) -> dict:
-    from shoppi.db.models import Document, IntakeSubmission
+    from shoppi.db.models import Document, IntakeSubmission, WorkOrderLine
+    from shoppi.domain.communications import delete_calls
     from shoppi.domain.work_orders import delete_work_order_row
 
     row = ctx.get(Customer, args.id, "Customer")
-    name = row.name
+    customer_id, name = row.id, row.name
     scope = _delete_scope(ctx, row)
     if scope["blockers"]:
         raise Conflict(" ".join(scope["blockers"]))
     vehicle_ids = [v.id for v in scope["vehicles"]]
+    order_ids = [w.id for w in scope["orders"]]
+    line_ids = list(ctx.tx.scalars(select(WorkOrderLine.id).where(WorkOrderLine.work_order_id.in_(order_ids)))) if order_ids else []
 
     for wo in scope["orders"]:
         delete_work_order_row(ctx, wo)
@@ -198,18 +201,16 @@ def customers_delete(ctx: Ctx, args: IdArg) -> dict:
             or_(IntakeSubmission.customer_id == row.id, IntakeSubmission.vehicle_id.in_(vehicle_ids)))):
         sub.customer_id, sub.vehicle_id = None, None
     # Phone calls are this person's own words: they go with the customer (transcripts cascade).
-    for call in scope["calls"]:
-        for sub in ctx.tx.scalars(select(IntakeSubmission).where(IntakeSubmission.call_id == call.id)):
-            sub.call_id = None
-        ctx.tx.flush()
-        ctx.tx.delete(call)
+    delete_calls(ctx, [c.id for c in scope["calls"]])
     # Uploaded documents that were merely filed under the customer are kept, unfiled.
     for doc in ctx.tx.scalars(select(Document).where(
             Document.kind != "call_transcript", or_(Document.customer_id == row.id, Document.vehicle_id.in_(vehicle_ids)))):
         doc.customer_id, doc.vehicle_id = None, None
     ctx.tx.flush()
     ctx.tx.delete(row)  # vehicles go with the customer (ON DELETE CASCADE)
-    ctx.tx.flush()
+    # "Permanently" includes the copies: what the history recorded about this person,
+    # their vehicles and their work orders is blanked (the fact of each change stays).
+    forget_rows(ctx, {"customers": [customer_id], "vehicles": vehicle_ids, "work_orders": order_ids, "work_order_lines": line_ids})
     from shoppi.domain.schedule import _notify_calendar_changed
 
     _notify_calendar_changed(ctx)

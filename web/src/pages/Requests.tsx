@@ -56,10 +56,11 @@ function Changes() {
                 {(r.preview ?? []).map((p: any, i: number) => (
                   <div key={i} className="rounded border border-slate-100 bg-slate-50 p-2">
                     <div className="mb-1 text-[11px] font-semibold uppercase text-slate-500">{p.op} {p.entity_type.replace(/_/g, " ")}</div>
-                    <Diff op={p.op} before={p.before} after={p.after} changed={p.changed_fields} />
+                    <Diff op={p.op} before={p.before} after={p.after} changed={p.changed_fields} redacted={p.redacted} />
                   </div>
                 ))}
-                {!r.preview?.length && <pre className="overflow-x-auto rounded bg-slate-50 p-2 text-xs text-slate-600">{JSON.stringify(r.args, null, 1)}</pre>}
+                {r.preview_hidden > 0 && <p className="text-xs text-slate-500">Plus {r.preview_hidden} more {r.preview_hidden === 1 ? "change" : "changes"} in areas you can't view.</p>}
+                {!r.preview?.length && !r.preview_hidden && <pre className="overflow-x-auto rounded bg-slate-50 p-2 text-xs text-slate-600">{JSON.stringify(r.args, null, 1)}</pre>}
               </div>
             </Card>
           ))}

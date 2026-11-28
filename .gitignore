@@ -1,6 +1,7 @@
 __pycache__/
 *.egg-info/
 .env
+.env.migrate
 .claude/
 *.txt
 # Local secrets: OAuth client file and the encrypted token store

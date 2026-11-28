@@ -17,10 +17,9 @@ const BASE_HEADERS = { "X-Requested-With": "shoppi" };
 
 // ---- Session -----------------------------------------------------------------------
 // Normally the session lives in an HttpOnly cookie that scripts never see. Some
-// browsers refuse to keep it (cookies blocked for the site, or the app embedded in
-// another page). Sign-in then succeeds on the server but every later request is
-// anonymous. When we detect that, we fall back to sending the session token in a
-// header, kept for this tab only.
+// browsers refuse to keep it (cookies blocked for the site). Sign-in then succeeds
+// on the server but every later request is anonymous. When we detect that, we fall
+// back to sending the session token in a header, kept for this tab only.
 const TOKEN_KEY = "shoppi.session";
 let tabToken: string | null = null;
 try {
@@ -99,6 +98,10 @@ export async function post(path: string, body: any = {}) {
       body: JSON.stringify(body),
     }),
   );
+}
+
+export async function del(path: string) {
+  return parse(await fetch(path, { method: "DELETE", credentials: "same-origin", headers: headers() }));
 }
 
 export async function upload(path: string, form: FormData) {

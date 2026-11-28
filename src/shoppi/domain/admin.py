@@ -8,15 +8,16 @@ from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, func, or_, select
 
-from shoppi.auth.service import new_token, token_hash
+from shoppi.auth.service import clean_email, new_token, token_hash
 from shoppi.config import get_settings
+from shoppi.core.actor import Actor
 from shoppi.core.commands import Conflict, Ctx, Forbidden, IdArg, Invalid, change_request_out, command, patch, query
 from shoppi.core.timeutil import localize_json, to_local
-from shoppi.core.permissions import GRANTABLE, VERTICALS, permission_map
+from shoppi.core.permissions import ENTITY_AREA, GRANTABLE, VERTICALS, permission_map
 from shoppi.db.models import (
-    AccessRequest, AuditLog, ChangeRequest, Employee, Invite, Membership, PermissionGrant, User,
+    AccessRequest, AuditLog, ChangeRequest, ChatThread, Employee, Invite, Membership, PermissionGrant, User,
 )
 
 # ---- Shop -------------------------------------------------------------------------
@@ -88,9 +89,9 @@ def members_list(ctx: Ctx) -> dict:
 @command("members.invite", vertical="admin", managers_only=True, agent=False,
          description="Invite someone to the shop by email. Returns a one-time link to send them.")
 def members_invite(ctx: Ctx, args: InviteIn) -> dict:
-    email = args.email.strip().lower()
-    if "@" not in email:
-        raise Invalid("Enter a valid email address.")
+    email = clean_email(args.email)
+    if args.role == "owner" and not _is_owner(ctx):
+        raise Forbidden("Only an owner can invite another owner.")
     already = ctx.tx.scalar(select(Membership.id).join(User, User.id == Membership.user_id)
                             .where(User.email == email, Membership.shop_id == ctx.actor.shop_id))
     if already:
@@ -117,11 +118,43 @@ def members_update(ctx: Ctx, args: MemberPatch) -> dict:
     m = ctx.get(Membership, args.membership_id, "Member")
     if m.user_id == ctx.actor.user_id and (args.status == "disabled" or (args.role and args.role == "mechanic")):
         raise Invalid("You can't remove your own manager access.")
-    if args.role:
-        m.role = args.role
-    if args.status:
-        m.status = args.status
+    role, status = args.role or m.role, args.status or m.status
+    if (role, status) == (m.role, m.status):
+        return {"ok": True}
+    # Advisors run the shop day to day, but who owns it is the owners' call: an
+    # advisor can't make an owner, demote one or lock one out.
+    if "owner" in (m.role, role) and not _is_owner(ctx):
+        raise Forbidden("Only an owner can change an owner's access or make someone an owner.")
+    if (m.role, m.status) == ("owner", "active") and (role, status) != ("owner", "active"):
+        # Locked, so two owners stepping each other down at the same moment can't both succeed.
+        owners = ctx.tx.scalars(select(Membership.id).where(
+            Membership.shop_id == ctx.actor.shop_id, Membership.role == "owner", Membership.status == "active").with_for_update()).all()
+        if not [o for o in owners if o != m.id]:
+            raise Invalid("A shop needs at least one active owner. Make someone else an owner first.")
+    m.role, m.status = role, status
+    if status == "disabled":
+        _forget_chats(ctx, m.user_id)
+        # An invite still open for this person would let them walk back in.
+        email = ctx.tx.scalar(select(User.email).where(User.id == m.user_id))
+        for invite in ctx.tx.scalars(select(Invite).where(Invite.email == email, Invite.accepted_at.is_(None))):
+            ctx.tx.delete(invite)
     return {"ok": True}
+
+
+def _is_owner(ctx: Ctx) -> bool:
+    return ctx.actor.role in ("owner", "system")
+
+
+def _forget_chats(ctx: Ctx, user_id: UUID) -> None:
+    """A disabled member's assistant conversations hold shop data they can no longer see: delete them."""
+    from shoppi.agent.memory import forget_threads, thread_key
+
+    thread_ids = ctx.tx.scalars(select(ChatThread.id).where(ChatThread.user_id == user_id)).all()
+    if not thread_ids:
+        return
+    ctx.tx.execute(delete(ChatThread).where(ChatThread.user_id == user_id))
+    keys = [thread_key(Actor(shop_id=ctx.actor.shop_id, user_id=user_id), t) for t in thread_ids]
+    ctx.after_commit.append(lambda: forget_threads(keys))
 
 
 
@@ -261,9 +294,6 @@ ENTITY_LABELS = {
     "calls": "Phone call", "call_transcripts": "Call transcript", "memberships": "Member", "invites": "Invite",
     "shops": "Shop settings", "cert_types": "Certification type",
 }
-# History rows about these tables are only shown to people who can see that area.
-SENSITIVE = {"calls": "communications", "call_transcripts": "communications", "integration_credentials": "admin",
-             "invites": "admin", "memberships": "admin"}
 
 
 class HistoryFilter(BaseModel):
@@ -287,7 +317,6 @@ def _row_label(data: dict | None) -> str | None:
 
 @query("history.list", vertical="self", description="The change history: who changed what and when.")
 def history_list(ctx: Ctx, args: HistoryFilter) -> list[dict]:
-    perms = permission_map(ctx.tx, ctx.actor)
     q = select(AuditLog).order_by(AuditLog.id.desc()).limit(args.limit)
     if args.entity_type:
         q = q.where(AuditLog.entity_type == args.entity_type)
@@ -297,9 +326,19 @@ def history_list(ctx: Ctx, args: HistoryFilter) -> list[dict]:
         q = q.where(AuditLog.actor_user_id == args.user_id)
     if args.before_id:
         q = q.where(AuditLog.id < args.before_id)
-    hidden = [table for table, vertical in SENSITIVE.items() if perms.get(vertical) == "none"]
-    if hidden:
-        q = q.where(AuditLog.entity_type.not_in(hidden))
+    # A history row is a copy of the row it describes, so it is shown only to people
+    # who may view that row's area (core/permissions.py: ENTITY_AREA).
+    perms = ctx.permissions()
+    if perms.get("admin", "none") == "none":
+        q = q.where(AuditLog.entity_type.in_([t for t, area in ENTITY_AREA.items() if perms.get(area, "none") != "none"]))
+    else:  # a table not listed in ENTITY_AREA counts as admin
+        hidden = [t for t, area in ENTITY_AREA.items() if perms.get(area, "none") == "none"]
+        if hidden:
+            q = q.where(AuditLog.entity_type.not_in(hidden))
+    if perms.get("communications", "none") == "none":
+        # A call's transcript is filed as a document titled with the caller's name or number.
+        kind = func.coalesce(AuditLog.after["kind"].astext, AuditLog.before["kind"].astext)
+        q = q.where(or_(AuditLog.entity_type != "documents", kind.is_(None), kind != "call_transcript"))
     names = _user_names(ctx)
     out = []
     for r in ctx.tx.scalars(q):

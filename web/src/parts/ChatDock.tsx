@@ -2,7 +2,7 @@
 // up as a proposal card that the user confirms or declines.
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { post, streamChat } from "../api";
+import { del, post, streamChat } from "../api";
 import { cx } from "../lib";
 import { Button, Diff, Spinner } from "../ui";
 
@@ -65,6 +65,19 @@ export function ChatDock({ onClose }: { onClose: () => void }) {
     }
   }
 
+  /** Delete this conversation on the server too: it holds whatever the assistant looked up. */
+  async function forget() {
+    const id = thread.current;
+    thread.current = null;
+    setMessages([]);
+    if (!id) return;
+    try {
+      await del(`/api/chat/threads/${id}`);
+    } catch {
+      /* already gone */
+    }
+  }
+
   async function decide(index: number, approve: boolean) {
     const msg = messages[index];
     if (msg.kind !== "proposal") return;
@@ -90,6 +103,7 @@ export function ChatDock({ onClose }: { onClose: () => void }) {
         </div>
         <div className="flex gap-1">
           <Button size="sm" variant="ghost" onClick={() => { thread.current = null; setMessages([]); }}>New chat</Button>
+          <Button size="sm" variant="ghost" disabled={busy || messages.length === 0} onClick={forget} title="Delete this conversation and everything the assistant remembered in it">Delete</Button>
           <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close assistant">✕</Button>
         </div>
       </header>
@@ -114,7 +128,7 @@ export function ChatDock({ onClose }: { onClose: () => void }) {
                   {(m.cr.preview ?? []).slice(0, 4).map((p: any, j: number) => (
                     <div key={j}>
                       <div className="mb-0.5 text-[11px] font-medium text-slate-500">{p.op} {p.entity_type.replace(/_/g, " ")}</div>
-                      <Diff op={p.op} before={p.before} after={p.after} changed={p.changed_fields} />
+                      <Diff op={p.op} before={p.before} after={p.after} changed={p.changed_fields} redacted={p.redacted} />
                     </div>
                   ))}
                   {!m.cr.preview?.length && <pre className="whitespace-pre-wrap text-xs text-slate-600">{JSON.stringify(m.cr.args, null, 1)}</pre>}

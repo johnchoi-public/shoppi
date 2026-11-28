@@ -73,7 +73,9 @@ ollama pull nomic-embed-text                # embeddings for document search
 python scripts/run_web.py        # http://127.0.0.1:8000 (SHOPPI_HOST / SHOPPI_PORT to change)
 ```
 
-Open the app and choose **Create an account** to set up your own shop, or load the demo shop:
+Open the app and choose **Create an account** to set up your own shop, or load the demo shop.
+(Sign-up is open only until the first account exists; after that people join by invite,
+and `python scripts/create_shop.py` adds another shop. See [Accounts](#accounts).)
 
 ```bash
 python scripts/seed_demo.py        # demo shop "Northside Auto & Truck": prints its logins and an intake link
@@ -108,9 +110,15 @@ Everything is set through `SHOPPI_*` environment variables (see `.env.example`).
 
 | Setting | Meaning |
 |---|---|
-| `DATABASE_URL`, `DATABASE_OWNER_URL` | App role (subject to row-level security) and schema owner (migrations) |
-| `BASE_URL` | Public address, used in invite links, intake links and OAuth redirects |
-| `COOKIE_SECURE` | Set to `true` when served over HTTPS |
+| `DATABASE_URL` | The app's database role, which row-level security applies to |
+| `DATABASE_OWNER_URL` | The schema owner, for `migrate.py` and `backup.sh` only. The web app never loads it; on a server it lives in `.env.migrate` (see [Deploying](#deploying)) |
+| `BASE_URL` | Public address, used in invite links, intake links, emailed links and OAuth redirects |
+| `COOKIE_SECURE` | Set to `true` when served over HTTPS (also turns on HSTS) |
+| `ALLOW_SIGNUP` | `true` lets anyone who can reach the app create a shop. Default `false`: only the first account can sign up |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USERNAME` / `SMTP_PASSWORD` / `SMTP_FROM` / `SMTP_SECURITY` | Optional outgoing email: sign-up confirmation and password-reset links |
+| `PASSWORD_LOG_N` | scrypt cost for passwords (N = 2^n, default 17). Raising it upgrades each hash at that person's next sign-in |
+| `CHAT_RETENTION_DAYS` | Assistant conversations are deleted after this long without a message (default 90; 0 keeps them) |
+| `FRAME_ANCESTORS` | Who may show the app in a frame (default `'none'`) |
 | `TOKEN_KEY` | Fernet key that encrypts integration credentials |
 | `LLM_PROVIDER` / `LLM_MODEL` / `LLM_BASE_URL` | Chat model. Any LangChain provider: `ollama`, `anthropic`, `openai` (also vLLM and other OpenAI-compatible servers via `LLM_BASE_URL`) |
 | `EMBEDDING_PROVIDER` / `EMBEDDING_MODEL` / `EMBEDDING_DIM` | Embedding model for document search, and its vector width |
@@ -134,7 +142,7 @@ src/shoppi/
   web/           FastAPI app; serves the built React UI from web/dist
   starter.py     default bays and service catalog for a new shop
 web/             React + Vite + TypeScript source
-scripts/         setup_db.sh, migrate.py, run_web.py, seed_demo.py, create_dev_login.py
+scripts/         setup_db.sh, migrate.py, run_web.py, create_shop.py, reset_password.py, seed_demo.py, create_dev_login.py
 tests/           runs against a real Postgres (shoppi_test)
 ```
 
@@ -142,7 +150,7 @@ Four ideas hold it together:
 
 1. **Isolation is enforced by the database.** Every shop table carries `shop_id` and a row-level security policy; the app connects as a role that cannot bypass it. A query that forgets a filter still only sees its own shop. `tests/test_isolation.py` fails if a table is added without a policy.
 2. **One write path.** Every change is a registered *command* (`core/commands.py`). Screens, the assistant, the public intake form and integrations all go through `execute()`, which checks permissions, turns a view-only user's edit into a change request, and is the only caller of handlers.
-3. **History is written by a trigger**, not by application code, so no path can skip it. Secrets are excluded.
+3. **History is written by a trigger**, not by application code, so no path can skip it. Secrets are excluded, and a history row is shown only to people who may view the area its record belongs to.
 4. **The scheduler is deterministic code**, not the language model (`scheduling/engine.py`). The assistant asks it for options like any screen does.
 
 ### Permissions
@@ -154,8 +162,11 @@ Four ideas hold it together:
 | Edit rights for one area | — | can be requested or granted, optionally time-limited (Requests → Edit access) |
 | Own scheduled jobs | — | can mark started / paused / finished |
 | Deleting a customer or work order | yes | never: not with edit rights, not as a change request |
+| History | everything | only for areas they can view (not settings, members, access grants, other people's requests or, unless enabled, phone calls) |
 
-A legally required certification (EV high-voltage, EPA 609, inspector licences, CDL) can never be overridden when scheduling. Other rules can be overridden by an owner or advisor with a reason, which is kept in the history.
+Owners and advisors differ in one thing: **who the owners are**. Only an owner can invite an owner, make someone an owner, or demote or disable one, and a shop always keeps at least one active owner.
+
+A legally required certification (EV high-voltage, EPA 609, inspector licences, CDL) can never be overridden when scheduling. Other rules can be overridden by an owner or advisor with a reason, which is kept in the history. The override is recorded with the rules it covered: if anything else about the job later stops being true (or a legally required certification lapses), the job is flagged for reassignment like any other. Confirming a proposal is not an override: a mechanic who confirms their own assistant proposal, or approves a colleague's request in an area they can edit, does not lend it a manager's authority.
 
 The assistant acts with the signed-in person's permissions, its changes always wait for confirmation, and it has no tools for deleting customers or work orders.
 
@@ -163,12 +174,29 @@ The assistant acts with the signed-in person's permissions, its changes always w
 
 - **Work order:** removes its lines, scheduled jobs and part reservations, freeing the mechanic, bay and parts. Refused while a job is in progress or paused.
 - **Customer:** removes their vehicles, work orders, phone calls and transcripts. The dialog lists what will go and asks for the customer's name.
-- **Kept either way:** parts already used stay deducted from stock, uploaded documents stay (unfiled), intake submissions stay (unlinked), and the deleted records remain readable in History.
+- **Phone call** (deleted by hand, with its customer, or by the shop's retention setting): removes the call, its transcript and the copy indexed for search.
+- **Deleting a customer or a call also clears the copies.** History keeps the fact of each change (who, what kind, when) but its contents are blanked, and a change request about the deleted record is closed with its details removed. A work order deleted on its own stays readable in History.
+- **Kept either way:** parts already used stay deducted from stock, uploaded documents stay (unfiled), and intake submissions stay in the queue (unlinked, still showing what the customer entered).
 - To stop work but keep the record, **Cancel** the work order instead.
+- **Assistant conversations** hold what the assistant looked up. One is deleted when its user deletes it, when that member is disabled, or after `CHAT_RETENTION_DAYS` without a message.
+
+### Accounts
+
+- **Passwords** are hashed with scrypt. An unknown address gets the same answer, after the same amount of work, as a wrong password.
+- **Sign-in attempts are limited three ways:** 30 attempts per 5 minutes from one client (trying one password on many accounts), 10 wrong passwords per 15 minutes from one client on one account, and 100 wrong passwords per hour on one account from everywhere (many clients sharing the guessing). Only the last can keep the account's real owner out, and no single client can reach it; a password reset clears it.
+- **Sign-up is closed by default.** The first account on a new server can always be created; after that people join by invite. Set `SHOPPI_ALLOW_SIGNUP=true` to open it, or add a shop with `python scripts/create_shop.py`.
+- **With outgoing email** (`SHOPPI_SMTP_*`): signing up creates nothing until the emailed link is opened *and* the password chosen at sign-up is entered again. The link shows the person reads that mailbox; the password shows they are the one who filled in the form, so signing up with someone else's address gets nowhere. The form answers the same way whether or not the address already has an account, and **Forgot password?** emails a one-time link.
+- **Without it:** sign-up is immediate, and a password is reset by whoever runs the server: `python scripts/reset_password.py someone@example.com` prints a one-time link to hand over (`--set` to choose the password there).
+- **Settings → Your account:** change your password (which signs out your other devices), sign out everywhere else, connect Google.
+- **Google sign-in** finds an account by the Google identity linked to it. The same email address is only enough to link one when the account's address has been confirmed by an emailed link; otherwise the owner of the account connects Google from Settings while signed in. An address somebody merely typed into a form is never trusted.
 
 ### Sign-in sessions
 
 A session is an opaque random token in an HttpOnly, SameSite=Lax cookie. Every sign-in route also returns the token, and the API accepts it as `Authorization: Bearer <token>`. The web UI uses that only when the browser refuses to keep the cookie (cookies blocked or restricted by privacy settings): it then keeps the token for the current tab and shows a notice saying so. Without the fallback, sign-in succeeded on the server and failed silently in the browser, with `401` on `GET /api/auth/me`.
+
+### Request limits and headers
+
+`web/security.py` sits in front of every route. Request bodies are capped before they are read (64 KB for sign-in and the public form, 4 MB for the API, 2 MB for webhooks, 20 MB for uploads), an upload is refused before any of it is read unless the sender is signed in, and uploaded files are parsed off the event loop (PDFs in a separate, time- and memory-limited process). Every response carries a Content-Security-Policy that allows only the app's own scripts and forbids framing, plus `nosniff`, `Referrer-Policy: no-referrer` and, over HTTPS, HSTS.
 
 ### HTTP API
 
@@ -223,7 +251,7 @@ Call-recording consent rules differ by state. The app records whether consent wa
 pytest
 ```
 
-87 tests covering shop isolation, permissions and change requests, the scheduling rules, each feature area, and the web layer. They need the `shoppi_test` database from `scripts/setup_db.sh` (row-level security and booking constraints can't be exercised on anything but Postgres). They don't need Ollama, Google or network access.
+139 tests covering shop isolation, permissions and change requests, the scheduling rules, each feature area, the web layer, and the security behaviour (request limits, accounts and sign-in throttling, overrides, who sees history, deletion, response headers). They need the `shoppi_test` database from `scripts/setup_db.sh` (row-level security and booking constraints can't be exercised on anything but Postgres). They don't need Ollama, Google or network access.
 
 ## Deploying
 
@@ -270,6 +298,13 @@ SKIP_PULL=1 ./scripts/deploy.sh         # install, migrate, build the UI
 sudo tailscale serve --bg http://127.0.0.1:8000    # private: tailnet devices only
 ```
 
+`install_service.sh` also locks the deployment down, and is safe to run again:
+
+- **The owner URL leaves `.env`.** `scripts/split_env.sh` moves `SHOPPI_DATABASE_OWNER_URL` into `.env.migrate` and makes both files readable by you only. The owner role is exempt from row-level security, so the web app must never be able to read it; `migrate.py` and `backup.sh` look in `.env.migrate` first.
+- **The service runs in a sandbox** (`deploy/shoppi-hardening.conf`, installed as a systemd drop-in). It sees a read-only filesystem and an empty `/home` containing only this folder (read-only), its Python environment (read-only) and `data/` (writable). `.env.migrate`, `.git` and `secrets/` are hidden from it. Check it with `systemd-analyze security shoppi`.
+- If the service won't start inside the sandbox on your system, the script shows the log, takes the sandbox back out so the app stays up, and exits with an error. `SHOPPI_NO_HARDENING=1` installs without it.
+- A custom `SHOPPI_UPLOAD_DIR` outside `data/` needs adding to `BindPaths=` and `ReadWritePaths=` in that file.
+
 Install Tailscale on each phone or laptop that needs the app and open the `SHOPPI_BASE_URL` address.
 Keep the machine awake (`sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target`).
 
@@ -289,6 +324,7 @@ To restore, run `pg_restore --clean --if-exists -d <owner url> <dump>` and then 
 ### Going public
 
 1. **Remove known-password logins first.** `seed_demo.py` and `create_dev_login.py` create logins with published default passwords. Use a database that never had them, or delete the demo shop and its users.
+   Sign-up stays closed unless you set `SHOPPI_ALLOW_SIGNUP=true`; if you open it, configure `SHOPPI_SMTP_*` too, so an account only exists once its email address is confirmed.
 2. In the Tailscale admin console, allow Funnel for this machine (the `funnel` node attribute).
 3. `sudo tailscale serve reset && sudo tailscale funnel --bg http://127.0.0.1:8000`. The URL stays the same, so `SHOPPI_BASE_URL`, existing sessions and intake links keep working.
 4. If Google sign-in or Calendar is configured, register `<SHOPPI_BASE_URL>/api/auth/google/callback` and `<SHOPPI_BASE_URL>/api/integrations/google_calendar/callback`.
@@ -296,8 +332,9 @@ To restore, run `pg_restore --clean --if-exists -d <owner url> <dump>` and then 
 
 ### Notes
 
-- Keep the app on the restricted `shoppi_app` role; only migrations use the owner.
-- Rate limits use the client address from `X-Forwarded-For`. uvicorn trusts that header only from `127.0.0.1`, which is where tailscaled connects from. The limits live in process memory, so stay on one worker or add a shared limiter at the proxy.
+- Keep the app on the restricted `shoppi_app` role; only migrations and backups use the owner, from `.env.migrate`.
+- Rate limits use the client address from `X-Forwarded-For`. uvicorn trusts that header only from `127.0.0.1`, which is where tailscaled connects from. The limits live in process memory (bounded), so stay on one worker or add a shared limiter at the proxy. IPv6 clients are counted by their /64. See [Accounts](#accounts) for the sign-in limits; the account-wide one (100 wrong passwords an hour) is the only way outsiders can keep an owner out, and it takes many client addresses working together.
+- `SHOPPI_MAX_CONNECTIONS` (default 200) caps simultaneous connections; extra ones get a 503.
 - Never run `seed_demo.py` or `create_dev_login.py` against a deployment.
 
 ## Troubleshooting
@@ -307,6 +344,9 @@ To restore, run `pg_restore --clean --if-exists -d <owner url> <dump>` and then 
 | The page doesn't load at `localhost:8000` | The server isn't running: `python scripts/run_web.py` |
 | The UI looks out of date after a code change | Rebuild it: `(cd web && npm run build)` |
 | Errors about a missing column or table | Run `python scripts/migrate.py` |
+| There is no **Create an account** link on the sign-in page | Sign-up is closed once the first account exists. Invite people from Settings → Members, add a shop with `python scripts/create_shop.py`, or set `SHOPPI_ALLOW_SIGNUP=true` |
+| Someone forgot their password and there's no reset email | Outgoing email isn't configured: run `python scripts/reset_password.py their@email` and give them the link it prints |
+| "Too many attempts" when signing in | Ten wrong passwords from one browser pause sign-in to that account from there for 15 minutes. Wait, reset the password (which clears it), or restart the service to clear every counter |
 | A notice says you're signed in "for this tab only" | The browser isn't keeping the session cookie. The app still works; allow cookies for the site to stay signed in across tabs |
 | The assistant doesn't answer, or a document shows as not indexed | Ollama isn't running or the models aren't pulled (`ollama pull …` above). The document is kept and can be indexed later |
 | "Demo data not created" from `seed_demo.py` | The demo shop already exists; the script only runs once per database |

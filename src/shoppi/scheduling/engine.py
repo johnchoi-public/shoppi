@@ -239,6 +239,8 @@ class Violation:
     # legal = a legally required certification is missing: nobody can override it.
     # conflict = a double booking: can't be overridden either (the database refuses it).
     overridable: bool = True
+    # Which step of the plan it is about (validate_plan sets it); None = the plan as a whole.
+    step: int | None = None
 
 
 # ---- Eligibility ------------------------------------------------------------------
@@ -263,21 +265,32 @@ def _supervisor_for(snap: Snapshot, m: Mechanic, step: StepReq, start: datetime,
     return best
 
 
-def mechanic_problem(snap: Snapshot, m: Mechanic, step: StepReq, start: datetime, end: datetime,
-                     req: SlotRequest) -> tuple[Violation | None, Mechanic | None]:
-    """Why this mechanic can't do this step then (None if they can), plus the supervisor if one is needed."""
+def mechanic_problems(snap: Snapshot, m: Mechanic, step: StepReq, start: datetime, end: datetime,
+                      req: SlotRequest, *, first_only: bool = False) -> tuple[list[Violation], Mechanic | None]:
+    """Everything that stops this mechanic doing this step then, plus the supervisor if one is needed.
+
+    Booking and re-checks need the whole list: an overridable problem (not on shift)
+    must never hide one that can't be overridden (a legally required certification).
+    The slot search only needs to know whether there is any, so it stops at the first.
+    """
+    out: list[Violation] = []
     on = snap.local_date(start)
     missing = _missing_groups(m, step, on)
     supervisor = None
     if m.kind == "apprentice":
         # An apprentice may work under someone who holds the certifications, but
         # must personally hold any that are legally required.
-        legal_missing = [g for g in missing if any(snap.is_legal(c) for c in g)]
-        if legal_missing:
-            return Violation("CERT_REQUIRED_BY_LAW", f"{m.name} does not hold {_group_label(snap, legal_missing[0])}, which is legally required.", False), None
-        supervisor = _supervisor_for(snap, m, step, start, end)
-        if supervisor is None:
-            return Violation("NO_SUPERVISOR", f"{m.name} is an apprentice and no qualified supervisor is on shift then."), None
+        for group in missing:
+            if any(snap.is_legal(c) for c in group):
+                out.append(Violation("CERT_REQUIRED_BY_LAW", f"{m.name} does not hold {_group_label(snap, group)}, which is legally required.", False))
+                if first_only:
+                    return out, None
+        if not out:
+            supervisor = _supervisor_for(snap, m, step, start, end)
+            if supervisor is None:
+                out.append(Violation("NO_SUPERVISOR", f"{m.name} is an apprentice and no qualified supervisor is on shift then."))
+                if first_only:
+                    return out, None
         missing = []
     for group in missing:
         legal = any(snap.is_legal(c) for c in group)
@@ -285,29 +298,48 @@ def mechanic_problem(snap: Snapshot, m: Mechanic, step: StepReq, start: datetime
         if legal or not req.ignore_optional_certs:
             suffix = ", which is legally required and can't be overridden." if legal else "."
             if expired:
-                return Violation("CERT_EXPIRED" if not legal else "CERT_REQUIRED_BY_LAW",
-                                 f"{m.name}'s {_group_label(snap, group)} expires before {on.isoformat()}{suffix}", not legal), None
-            return Violation("CERT_MISSING" if not legal else "CERT_REQUIRED_BY_LAW",
-                             f"{m.name} does not hold {_group_label(snap, group)}{suffix}", not legal), None
+                out.append(Violation("CERT_EXPIRED" if not legal else "CERT_REQUIRED_BY_LAW",
+                                     f"{m.name}'s {_group_label(snap, group)} expires before {on.isoformat()}{suffix}", not legal))
+            else:
+                out.append(Violation("CERT_MISSING" if not legal else "CERT_REQUIRED_BY_LAW",
+                                     f"{m.name} does not hold {_group_label(snap, group)}{suffix}", not legal))
+            if first_only:
+                return out, None
     if not m.on_shift(start, end):
-        return Violation("NOT_ON_SHIFT", f"{m.name} is not on shift for that whole time."), None
+        out.append(Violation("NOT_ON_SHIFT", f"{m.name} is not on shift for that whole time."))
+        if first_only:
+            return out, None
     if any(b.overlaps(start, end) for b in m.busy):
-        return Violation("MECHANIC_BUSY", f"{m.name} is already booked or off at that time.", False), None
-    return None, supervisor
+        out.append(Violation("MECHANIC_BUSY", f"{m.name} is already booked or off at that time.", False))
+    return out, (supervisor if not out else None)
+
+
+def mechanic_problem(snap: Snapshot, m: Mechanic, step: StepReq, start: datetime, end: datetime,
+                     req: SlotRequest) -> tuple[Violation | None, Mechanic | None]:
+    """Why this mechanic can't do this step then (None if they can), plus the supervisor if one is needed."""
+    problems, supervisor = mechanic_problems(snap, m, step, start, end, req, first_only=True)
+    return (problems[0] if problems else None), supervisor
+
+
+def bay_problems(bay: BayRes, step: StepReq, vehicle: VehicleSpec, start: datetime, end: datetime) -> list[Violation]:
+    """Everything that stops this bay taking this step then (see mechanic_problems)."""
+    out: list[Violation] = []
+    if not bay.fits(vehicle):
+        out.append(Violation("BAY_TOO_SMALL", f"{bay.name} can't take this vehicle (class {vehicle.gvwr_class})."))
+    if step.bay_capability and step.bay_capability not in bay.capabilities:
+        out.append(Violation("BAY_LACKS_CAPABILITY", f"{bay.name} has no {step.bay_capability.replace('_', ' ')}."))
+    if any(c.overlaps(start, end) for c in bay.closures):
+        out.append(Violation("BAY_CLOSED", f"{bay.name} is closed then."))
+    elif step.hands_on and not bay.is_open(start, end):
+        out.append(Violation("BAY_CLOSED", f"{bay.name} is not open for that whole time."))
+    if any(b.overlaps(start, end) for b in bay.busy):
+        out.append(Violation("BAY_BUSY", f"{bay.name} is already booked at that time.", False))
+    return out
 
 
 def bay_problem(bay: BayRes, step: StepReq, vehicle: VehicleSpec, start: datetime, end: datetime) -> Violation | None:
-    if not bay.fits(vehicle):
-        return Violation("BAY_TOO_SMALL", f"{bay.name} can't take this vehicle (class {vehicle.gvwr_class}).")
-    if step.bay_capability and step.bay_capability not in bay.capabilities:
-        return Violation("BAY_LACKS_CAPABILITY", f"{bay.name} has no {step.bay_capability.replace('_', ' ')}.")
-    if any(c.overlaps(start, end) for c in bay.closures):
-        return Violation("BAY_CLOSED", f"{bay.name} is closed then.")
-    if step.hands_on and not bay.is_open(start, end):
-        return Violation("BAY_CLOSED", f"{bay.name} is not open for that whole time.")
-    if any(b.overlaps(start, end) for b in bay.busy):
-        return Violation("BAY_BUSY", f"{bay.name} is already booked at that time.", False)
-    return None
+    problems = bay_problems(bay, step, vehicle, start, end)
+    return problems[0] if problems else None
 
 
 def _group_label(snap: Snapshot, group: frozenset[UUID]) -> str:
@@ -683,34 +715,36 @@ def validate_plan(snap: Snapshot, req: SlotRequest, plan: list[PlannedStep], hol
     mech = {m.id: m for m in snap.mechanics}
     bays = {b.id: b for b in snap.bays}
     for i, p in enumerate(plan):
+        found: list[Violation] = []
         if p.end <= p.start:
-            out.append(Violation("BAD_TIME", "End must be after start.", False))
+            out.append(Violation("BAD_TIME", "End must be after start.", False, step=i))
             continue
         if p.step.hands_on:
             m = mech.get(p.employee_id) if p.employee_id else None
             if m is None:
-                out.append(Violation("NO_MECHANIC", f"“{p.step.label}” needs a mechanic.", False))
+                found.append(Violation("NO_MECHANIC", f"“{p.step.label}” needs a mechanic.", False))
             else:
-                problem, supervisor = mechanic_problem(snap, m, p.step, p.start, p.end, req)
-                if problem:
-                    out.append(problem)
-                elif supervisor and not p.supervisor_id:
+                # Every problem, not just the first: one that can be overridden must not hide one that can't.
+                problems, supervisor = mechanic_problems(snap, m, p.step, p.start, p.end, req)
+                found.extend(problems)
+                if not problems and supervisor and not p.supervisor_id:
                     p.supervisor_id = supervisor.id
         if p.step.needs_bay:
             b = bays.get(p.bay_id) if p.bay_id else None
             if b is None:
-                out.append(Violation("NO_BAY", f"“{p.step.label}” needs a bay.", False))
+                found.append(Violation("NO_BAY", f"“{p.step.label}” needs a bay.", False))
             else:
-                problem = bay_problem(b, p.step, req.vehicle, p.start, p.end)
-                if problem:
-                    out.append(problem)
+                found.extend(bay_problems(b, p.step, req.vehicle, p.start, p.end))
         # Overlaps inside the plan itself
         for q in plan[:i]:
             if q.start < p.end and p.start < q.end:
                 if p.employee_id and p.employee_id == q.employee_id:
-                    out.append(Violation("MECHANIC_BUSY", "The same mechanic is on two steps at once.", False))
+                    found.append(Violation("MECHANIC_BUSY", "The same mechanic is on two steps at once.", False))
                 if p.bay_id and p.bay_id == q.bay_id:
-                    out.append(Violation("BAY_BUSY", "Two steps overlap in the same bay.", False))
+                    found.append(Violation("BAY_BUSY", "Two steps overlap in the same bay.", False))
+        for v in found:
+            v.step = i
+        out.extend(found)
     for h in holds or []:
         b = bays.get(h.bay_id)
         if b and not b.is_clear(h.start, h.end):

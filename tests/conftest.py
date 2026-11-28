@@ -25,6 +25,11 @@ os.environ["SHOPPI_DATABASE_URL"] = APP_URL
 os.environ["SHOPPI_DATABASE_OWNER_URL"] = OWNER_URL
 os.environ.setdefault("SHOPPI_TOKEN_KEY", "x5Yq1mJ8J3k1o2Jd3vVQpQm0n5oYh3sX0o1xw1p3V5s=")
 os.environ["SHOPPI_UPLOAD_DIR"] = "/tmp/shoppi-test-uploads"
+# Tests set up shops freely (the closed-by-default sign-up has its own test), and
+# create hundreds of accounts, so passwords are hashed at the cheapest allowed cost.
+os.environ["SHOPPI_ALLOW_SIGNUP"] = "true"
+os.environ["SHOPPI_PASSWORD_LOG_N"] = "14"
+os.environ["SHOPPI_COOKIE_SECURE"] = "false"  # the test client talks plain http
 
 TZ = ZoneInfo("America/New_York")
 
@@ -47,6 +52,10 @@ def database():
         pytest.exit(f"Test database not available ({e}). Run scripts/setup_db.sh first.", returncode=2)
     owner.dispose()
     configure_engine(APP_URL)
+    # No outgoing email unless a test installs a fake mailer, whatever a local .env says.
+    from shoppi import mail
+
+    mail.set_mailer(None)
     yield
 
 

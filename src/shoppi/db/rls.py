@@ -21,13 +21,21 @@ from shoppi.db.base import Base, is_tenant_table
 APP_ROLE = "shoppi_app"
 
 # Tables whose changes are not written to the history (bulk/derived/log data).
-NOT_AUDITED = {"doc_chunks", "integration_calls", "sync_map", "catalog_items", "audit_log", "users", "auth_sessions", "vin_cache", "chat_threads"}
-# Columns never copied into the history.
+NOT_AUDITED = {"doc_chunks", "integration_calls", "sync_map", "catalog_items", "audit_log", "users", "auth_sessions", "auth_tokens",
+               "vin_cache", "chat_threads"}
+# Columns never copied into the history: secrets, and what a change request carries
+# (its arguments, preview and result are copies of other rows' contents, which would
+# otherwise outlive those rows here; the request itself keeps them, see forget_rows).
 AUDIT_EXCLUDED_COLUMNS = {
     "integration_credentials": ["secret"],
     "invites": ["token_hash"],
     "intake_links": ["token_hash"],
+    "shops": ["hook_id"],
+    "change_requests": ["args", "preview", "result"],
 }
+# Tables whose history may be blanked once the row itself is gone (see redact_audit):
+# the ones holding a customer's own details and words.
+REDACTABLE = ("customers", "vehicles", "work_orders", "work_order_lines", "calls", "call_transcripts", "documents")
 
 # (code, name, category, legally_required, has_expiry)
 BUILTIN_CERTS = [
@@ -76,9 +84,15 @@ BEGIN
   RETURN NEW;
 END $$;
 
+-- The SECURITY DEFINER functions below run as the schema owner. Each pins its
+-- search_path with pg_temp LAST and names its tables as public.<table>: by default
+-- Postgres looks in the caller's temporary schema first, so a session could
+-- otherwise create a temporary table called audit_log (or customers) and have
+-- these functions write to, or check, that one instead of the real one.
+
 -- Writes one history row per changed row. Refuses writes made outside a command.
 CREATE OR REPLACE FUNCTION audit_row() RETURNS trigger
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
   v_actor text := NULLIF(current_setting('app.actor', true), '');
   v_excl text[] := string_to_array(COALESCE(TG_ARGV[0], ''), ',');
@@ -96,7 +110,7 @@ BEGIN
     IF v_changed IS NULL THEN RETURN NULL; END IF;
   END IF;
   v_row := COALESCE(v_new, v_old);
-  INSERT INTO audit_log (shop_id, actor_type, actor_user_id, actor_name, actor_ref, source, vertical, command,
+  INSERT INTO public.audit_log (shop_id, actor_type, actor_user_id, actor_name, actor_ref, source, vertical, command,
                          request_id, change_request_id, approved_by, entity_type, entity_id, op,
                          before, after, changed_fields)
   VALUES (
@@ -118,24 +132,55 @@ END $$;
 -- The only cross-shop lookups available to the app role. Each returns the shop a
 -- secret belongs to and nothing else.
 CREATE OR REPLACE FUNCTION resolve_intake_token(p_hash text)
-RETURNS TABLE (shop_id uuid, link_id uuid) LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$
-  SELECT l.shop_id, l.id FROM intake_links l
+RETURNS TABLE (shop_id uuid, link_id uuid) LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+  SELECT l.shop_id, l.id FROM public.intake_links l
    WHERE l.token_hash = p_hash AND l.revoked_at IS NULL
      AND (l.expires_at IS NULL OR l.expires_at > now())
      AND (l.max_uses IS NULL OR l.uses < l.max_uses)
 $$;
 
 CREATE OR REPLACE FUNCTION resolve_invite(p_hash text)
-RETURNS TABLE (shop_id uuid, invite_id uuid) LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$
-  SELECT i.shop_id, i.id FROM invites i
+RETURNS TABLE (shop_id uuid, invite_id uuid) LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+  SELECT i.shop_id, i.id FROM public.invites i
    WHERE i.token_hash = p_hash AND i.accepted_at IS NULL AND i.expires_at > now()
 $$;
 
 CREATE OR REPLACE FUNCTION resolve_hook(p_hook text)
-RETURNS uuid LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$
-  SELECT s.id FROM shops s WHERE s.hook_id = p_hook
+RETURNS uuid LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+  SELECT s.id FROM public.shops s WHERE s.hook_id = p_hook
 $$;
-"""
+
+-- "Permanently delete" has to reach the history too. The app can't write to
+-- audit_log, so this is the one controlled way to blank what deleted rows said.
+-- It keeps each history row (who did what, and when) and drops the contents.
+-- Guard rails: only the current shop, only the tables listed, and only for rows
+-- that no longer exist, so it can't be used to rewrite the record of live data.
+CREATE OR REPLACE FUNCTION redact_audit(p_table text, p_ids uuid[])
+RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+  v_shop uuid := public.app_shop();
+  v_live integer;
+  v_count integer;
+BEGIN
+  IF v_shop IS NULL THEN
+    RAISE EXCEPTION 'redact_audit called outside a shop transaction';
+  END IF;
+  IF p_table IS NULL OR p_table <> ALL (ARRAY[@REDACTABLE@]) THEN
+    RAISE EXCEPTION 'the history of % cannot be redacted', p_table;
+  END IF;
+  EXECUTE format('SELECT count(*) FROM public.%I WHERE shop_id = $1 AND id = ANY($2)', p_table)
+     INTO v_live USING v_shop, p_ids;
+  IF v_live > 0 THEN
+    RAISE EXCEPTION 'redact_audit: % of these % rows still exist', v_live, p_table;
+  END IF;
+  UPDATE public.audit_log
+     SET before = CASE WHEN before IS NULL THEN NULL ELSE jsonb_build_object('id', before -> 'id', 'redacted', true) END,
+         after = CASE WHEN after IS NULL THEN NULL ELSE jsonb_build_object('id', after -> 'id', 'redacted', true) END
+   WHERE shop_id = v_shop AND entity_type = p_table AND entity_id = ANY(p_ids);
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  RETURN v_count;
+END $$;
+""".replace("@REDACTABLE@", ", ".join(f"'{t}'" for t in REDACTABLE))
 
 CONSTRAINTS = {
     "job_assignments": [
@@ -166,7 +211,7 @@ SPECIAL_POLICIES = {
     "audit_log": ("shop_id = app_shop()", "false"),
 }
 # Global tables with no row-level security at all (identities, sessions, public VIN specs).
-NO_RLS = {"users", "auth_sessions", "vin_cache"}
+NO_RLS = {"users", "auth_sessions", "auth_tokens", "vin_cache"}
 
 
 def install(conn: Connection, app_role: str = APP_ROLE) -> None:
@@ -201,6 +246,12 @@ def install(conn: Connection, app_role: str = APP_ROLE) -> None:
                 f"CREATE TRIGGER trg_audit AFTER INSERT OR UPDATE OR DELETE ON {name} "
                 f"FOR EACH ROW EXECUTE FUNCTION audit_row('{excluded}')"
             )
+
+    # A column that is excluded now may have been recorded before it was: drop it from old rows too.
+    for name, columns in AUDIT_EXCLUDED_COLUMNS.items():
+        run("UPDATE audit_log SET before = before - CAST(:cols AS text[]), after = after - CAST(:cols AS text[]) "
+            "WHERE entity_type = :name AND (before ?| CAST(:cols AS text[]) OR after ?| CAST(:cols AS text[]))",
+            name=name, cols=columns)
 
     for table_name, constraints in CONSTRAINTS.items():
         for cname, definition in constraints:

@@ -8,7 +8,7 @@ from alembic import context
 from sqlalchemy import create_engine
 
 import shoppi.db.models  # noqa: F401  (registers the tables)
-from shoppi.config import get_settings
+from shoppi.config import owner_database_url
 from shoppi.db.base import Base
 
 config = context.config
@@ -25,7 +25,7 @@ def include_object(obj, name, type_, reflected, compare_to):
 
 
 def run_migrations() -> None:
-    url = config.get_main_option("sqlalchemy.url") or get_settings().database_owner_url
+    url = config.get_main_option("sqlalchemy.url") or owner_database_url()
     engine = create_engine(url)
     with engine.connect() as connection:
         context.configure(connection=connection, target_metadata=target_metadata, include_object=include_object,

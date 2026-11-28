@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { get, post, startSession } from "../api";
+import { endSession, get, post, startSession } from "../api";
 import { Button, Checkbox, Field, Input, Loading, Notice, useForm } from "../ui";
 
 function AuthLayout({ title, subtitle, children }: { title: string; subtitle?: ReactNode; children: ReactNode }) {
@@ -22,7 +22,8 @@ function AuthLayout({ title, subtitle, children }: { title: string; subtitle?: R
   );
 }
 
-function useSubmit(action: () => Promise<any>, after: string = "/") {
+/** `onPending`: the server took the form but is waiting for an emailed link to be opened, so there is no session yet. */
+function useSubmit(action: () => Promise<any>, after: string = "/", onPending?: () => void) {
   const qc = useQueryClient();
   const nav = useNavigate();
   const [error, setError] = useState("");
@@ -33,6 +34,10 @@ function useSubmit(action: () => Promise<any>, after: string = "/") {
     setError("");
     try {
       const res = await action();
+      if (res?.pending) {
+        onPending?.();
+        return;
+      }
       // Confirms the browser is really signed in (and falls back if it dropped the cookie),
       // so a sign-in can never "succeed" and leave the form sitting there.
       await startSession(res?.token);
@@ -47,8 +52,22 @@ function useSubmit(action: () => Promise<any>, after: string = "/") {
   return { submit, error, busy };
 }
 
+/** What this server offers on its sign-in pages: Google, open sign-up, emailed links. */
+function useAuthConfig() {
+  return useQuery<{ google: boolean; signup: boolean; email: boolean }>({ queryKey: ["auth-config"], queryFn: () => get("/api/auth/config"), staleTime: 60_000 });
+}
+
+/** One-time links carry their token after the #, which browsers never send to a server. Read it once and take it out of the address bar. */
+function useLinkToken(): string {
+  const [token] = useState(() => location.hash.slice(1));
+  useEffect(() => {
+    if (location.hash) history.replaceState(null, "", location.pathname);
+  }, []);
+  return token;
+}
+
 function GoogleButton() {
-  const config = useQuery({ queryKey: ["auth-config"], queryFn: () => get("/api/auth/config"), staleTime: Infinity });
+  const config = useAuthConfig();
   if (!config.data?.google) return null;
   return (
     <>
@@ -63,17 +82,20 @@ function GoogleButton() {
 export function Login() {
   const [f, set] = useForm({ email: "", password: "" });
   const [params] = useSearchParams();
+  const config = useAuthConfig();
   const { submit, error, busy } = useSubmit(() => post("/api/auth/login", f));
   return (
     <AuthLayout title="Sign in" subtitle="Manage your shop's schedule, customers and parts.">
       <form onSubmit={submit} className="space-y-3">
         {(error || params.get("error")) && <Notice tone="red">{error || params.get("error")}</Notice>}
+        {!error && params.get("reset") && <Notice tone="green">Your password has been changed. Sign in with the new one.</Notice>}
         <Field label="Email"><Input type="email" autoComplete="email" required autoFocus value={f.email} onChange={set("email")} /></Field>
         <Field label="Password"><Input type="password" autoComplete="current-password" required value={f.password} onChange={set("password")} /></Field>
         <Button type="submit" variant="primary" className="w-full" busy={busy}>Sign in</Button>
       </form>
+      <p className="mt-2 text-right text-xs"><Link className="link" to="/forgot">Forgot password?</Link></p>
       <GoogleButton />
-      <p className="mt-4 text-center text-sm text-slate-500">New shop? <Link className="link" to="/signup">Create an account</Link></p>
+      {config.data?.signup && <p className="mt-4 text-center text-sm text-slate-500">New shop? <Link className="link" to="/signup">Create an account</Link></p>}
     </AuthLayout>
   );
 }
@@ -83,8 +105,28 @@ const TIMEZONES = ["America/New_York", "America/Chicago", "America/Denver", "Ame
 export function Signup() {
   const guess = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const [f, set] = useForm({ shop_name: "", name: "", email: "", password: "", timezone: guess || "America/New_York", starter: true });
-  const { submit, error, busy } = useSubmit(() => post("/api/auth/signup", f));
+  const [sent, setSent] = useState(false);
+  const config = useAuthConfig();
+  const { submit, error, busy } = useSubmit(() => post("/api/auth/signup", f), "/", () => setSent(true));
   const zones = TIMEZONES.includes(f.timezone) ? TIMEZONES : [f.timezone, ...TIMEZONES];
+  if (config.data && !config.data.signup) {
+    return (
+      <AuthLayout title="Sign-up is closed">
+        <p className="text-sm text-slate-600">New shops can't be created here. If your shop already uses Shoppi, ask its owner for an invite link.</p>
+        <p className="mt-4 text-sm"><Link className="link" to="/login">Go to sign in</Link></p>
+      </AuthLayout>
+    );
+  }
+  if (sent) {
+    // The same message whether or not that address already has an account: the email says which.
+    return (
+      <AuthLayout title="Check your email">
+        <p className="text-sm text-slate-600">We've sent a message to <b>{f.email}</b>. Open the link in it and enter your password again to finish setting up your shop. It works once and expires in 24 hours.</p>
+        <p className="mt-2 text-sm text-slate-500">Nothing has been created yet. No message? Check the address and your spam folder, then try again.</p>
+        <p className="mt-4 text-sm"><button className="link" onClick={() => setSent(false)}>Back to the form</button></p>
+      </AuthLayout>
+    );
+  }
   return (
     <AuthLayout title="Set up your shop" subtitle="You'll be the owner. You can invite your team afterwards.">
       <form onSubmit={submit} className="space-y-3">
@@ -123,6 +165,132 @@ export function Invite() {
           <Input type="password" required minLength={8} value={f.password} onChange={set("password")} />
         </Field>
         <Button type="submit" variant="primary" className="w-full" busy={busy}>Join shop</Button>
+      </form>
+    </AuthLayout>
+  );
+}
+
+/**
+ * Where the link in the sign-up email lands. Opening it is not enough: the person
+ * enters the password they chose, which shows they are the one who signed up and
+ * not just someone (or some mail scanner) who opened a message sent to them.
+ */
+export function Verify() {
+  const token = useLinkToken();
+  const [password, setPassword] = useState("");
+  const { submit, error, busy } = useSubmit(() => post("/api/auth/verify", { token, password }));
+  if (!token) {
+    return (
+      <AuthLayout title="This link didn't work">
+        <Notice tone="red">This link is incomplete. Open the link from the email again.</Notice>
+        <p className="mt-4 text-sm"><Link className="link" to="/signup">Sign up again</Link> · <Link className="link" to="/login">Sign in</Link></p>
+      </AuthLayout>
+    );
+  }
+  return (
+    <AuthLayout title="Finish setting up your shop" subtitle="Your email address is confirmed. Enter the password you chose when you signed up.">
+      <form onSubmit={submit} className="space-y-3">
+        {error && <Notice tone="red">{error}</Notice>}
+        <Field label="Password"><Input type="password" required autoFocus autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></Field>
+        <Button type="submit" variant="primary" className="w-full" busy={busy}>Create my shop</Button>
+      </form>
+      <p className="mt-4 text-center text-sm text-slate-500">Didn't sign up, or forgot what you chose? <Link className="link" to="/signup">Start again</Link></p>
+    </AuthLayout>
+  );
+}
+
+export function Forgot() {
+  const config = useAuthConfig();
+  const [email, setEmail] = useState("");
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await post("/api/auth/password/forgot", { email });
+      setSent(true);
+    } catch (err: any) {
+      setError(err?.message ?? "Something went wrong.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const back = <p className="mt-4 text-sm"><Link className="link" to="/login">Back to sign in</Link></p>;
+  if (config.data && !config.data.email) {
+    return (
+      <AuthLayout title="Reset your password">
+        <p className="text-sm text-slate-600">This server doesn't send email, so it can't send you a reset link. Ask the person who runs it (or your shop's owner) for a password reset link.</p>
+        {back}
+      </AuthLayout>
+    );
+  }
+  if (sent) {
+    return (
+      <AuthLayout title="Check your email">
+        <p className="text-sm text-slate-600">If <b>{email}</b> has an account, we've sent it a link to choose a new password. It works once and expires in an hour.</p>
+        {back}
+      </AuthLayout>
+    );
+  }
+  return (
+    <AuthLayout title="Reset your password" subtitle="We'll email you a link to choose a new one.">
+      <form onSubmit={submit} className="space-y-3">
+        {error && <Notice tone="red">{error}</Notice>}
+        <Field label="Email"><Input type="email" autoComplete="email" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
+        <Button type="submit" variant="primary" className="w-full" busy={busy}>Send the link</Button>
+      </form>
+      {back}
+    </AuthLayout>
+  );
+}
+
+/** Where a password-reset link lands (emailed, or handed over by whoever runs the server). */
+export function Reset() {
+  const qc = useQueryClient();
+  const nav = useNavigate();
+  const token = useLinkToken();
+  const [f, set] = useForm({ password: "", again: "" });
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (f.password !== f.again) {
+      setError("The two passwords don't match.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      await post("/api/auth/password/reset", { token, password: f.password });
+      // Every session of the account has just been ended, including one in this browser.
+      endSession();
+      qc.clear();
+      qc.setQueryData(["me"], null);
+      nav("/login?reset=1");
+    } catch (err: any) {
+      setError(err?.message ?? "Something went wrong.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (!token) {
+    return (
+      <AuthLayout title="This link didn't work">
+        <Notice tone="red">This link is incomplete. Open the link you were sent again, or ask for a new one.</Notice>
+        <p className="mt-4 text-sm"><Link className="link" to="/forgot">Ask for a new link</Link></p>
+      </AuthLayout>
+    );
+  }
+  return (
+    <AuthLayout title="Choose a new password" subtitle="You'll be signed out everywhere, then sign in with the new one.">
+      <form onSubmit={submit} className="space-y-3">
+        {error && <Notice tone="red">{error}</Notice>}
+        <Field label="New password" hint="At least 8 characters."><Input type="password" required minLength={8} autoFocus autoComplete="new-password" value={f.password} onChange={set("password")} /></Field>
+        <Field label="New password again"><Input type="password" required minLength={8} autoComplete="new-password" value={f.again} onChange={set("again")} /></Field>
+        <Button type="submit" variant="primary" className="w-full" busy={busy}>Change password</Button>
       </form>
     </AuthLayout>
   );

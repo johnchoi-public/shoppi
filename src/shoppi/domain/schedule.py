@@ -87,11 +87,14 @@ class BookIn(BaseModel):
     override_reason: str | None = Field(default=None, description="Manager's reason for overriding a non-legal rule.")
 
 
-def _violations_error(violations: list[engine.Violation], ctx: Ctx, override_reason: str | None):
+def _overridden(violations: list[engine.Violation], ctx: Ctx, override_reason: str | None) -> list[engine.Violation]:
     """Raise unless the plan is clean, or everything wrong with it is overridable and
-    a manager has given a reason. Legally required certifications are never overridable."""
+    a manager has given a reason. Legally required certifications are never overridable.
+
+    Returns the rules that were overridden (empty for a clean plan), so the booking
+    records exactly what the manager's reason covers and nothing more."""
     if not violations:
-        return
+        return []
     hard = [v for v in violations if not v.overridable]
     payload = [{"code": v.code, "message": v.message, "overridable": v.overridable} for v in violations]
     if hard:
@@ -101,6 +104,12 @@ def _violations_error(violations: list[engine.Violation], ctx: Ctx, override_rea
                       violations=payload, can_override=True)
     if not ctx.manager_authority:
         raise Forbidden("Only an owner or advisor can override a scheduling rule.")
+    return violations
+
+
+def _codes(violations: list[engine.Violation], step: int | None = None) -> list[str] | None:
+    """The overridden rule codes to record on one job: those about its step, plus any about the whole plan."""
+    return sorted({v.code for v in violations if step is None or v.step in (None, step)}) or None
 
 
 def _reserve_parts(ctx: Ctx, wo: WorkOrder) -> None:
@@ -156,14 +165,18 @@ def book(ctx: Ctx, args: BookIn) -> dict:
     snap = load_snapshot(ctx.tx, ctx.shop, first, last, exclude_work_order_id=wo.id)
     request = build_request(ctx.tx, ctx.shop, wo, earliest=first, latest=last)
     holds = derive_holds(plan)
-    _violations_error(engine.validate_plan(snap, request, plan, holds), ctx, args.override_reason)
+    overridden = _overridden(engine.validate_plan(snap, request, plan, holds), ctx, args.override_reason)
+    # A reason sent with a plan that broke no rule overrides nothing, so none is stored:
+    # otherwise it would excuse the job from every later re-check.
+    reason = args.override_reason.strip() if overridden else None
 
     nm = names(ctx.tx)
-    for p in plan:
+    for i, p in enumerate(plan):
+        codes = _codes(overridden, i)
         ctx.tx.add(JobAssignment(
             work_order_id=wo.id, line_id=p.step.line_id, step_id=p.step.step_id, label=p.step.label,
             employee_id=p.employee_id, supervisor_id=p.supervisor_id, bay_id=p.bay_id, starts_at=p.start, ends_at=p.end,
-            override_reason=args.override_reason.strip() if args.override_reason else None))
+            override_reason=reason if codes else None, override_codes=codes))
     _write_holds(ctx, wo, holds)
     wo.status = "scheduled"
     ctx.tx.flush()
@@ -248,14 +261,16 @@ def move(ctx: Ctx, args: MoveIn) -> dict:
     request = SlotRequest(steps=[step], vehicle=vehicle, earliest=start, latest=end,
                           parts_ready_at=parts["ready_at"], parts_missing=parts["missing"])
     planned = PlannedStep(step, start, end, employee_id if step.hands_on else None, bay_id if step.needs_bay else None, a.supervisor_id)
-    _violations_error(engine.validate_plan(snap, request, [planned]), ctx, args.override_reason)
+    overridden = _overridden(engine.validate_plan(snap, request, [planned]), ctx, args.override_reason)
 
     a.starts_at, a.ends_at, a.employee_id, a.bay_id = start, end, planned.employee_id, planned.bay_id
     a.supervisor_id = planned.supervisor_id
     if a.status == "needs_reassignment":
         a.status, a.problem = "planned", None
-    if args.override_reason:
-        a.override_reason = args.override_reason.strip()
+    # The job's override describes where it now sits: an earlier one doesn't carry
+    # over to the new time, mechanic or bay.
+    a.override_reason = args.override_reason.strip() if overridden else None
+    a.override_codes = _codes(overridden)
     ctx.tx.flush()
     _rebuild_holds(ctx, wo)
     if wo.status == "draft":
@@ -370,25 +385,24 @@ def revalidate(ctx: Ctx, *, employee_id: UUID | None = None, bay_id: UUID | None
             elif any(c.overlaps(start, end) for c in b.closures):
                 problem = f"{b.name} is closed during this hold."
         else:
+            found: list[engine.Violation] = []
             if step.hands_on:
                 m = mechanics.get(a.employee_id)
                 if m is None:
                     problem = "The assigned mechanic is no longer available for scheduling."
                 else:
-                    violation, supervisor = engine.mechanic_problem(snap, m, step, start, end, request)
-                    if violation:
-                        problem = violation.message
-                    elif m.kind == "apprentice" and supervisor and a.supervisor_id != supervisor.id:
+                    found, supervisor = engine.mechanic_problems(snap, m, step, start, end, request)
+                    if not found and m.kind == "apprentice" and supervisor and a.supervisor_id != supervisor.id:
                         a.supervisor_id = supervisor.id
             if problem is None and step.needs_bay:
                 b = bays.get(a.bay_id)
                 if b is None:
                     problem = "The bay is no longer active."
                 else:
-                    violation = engine.bay_problem(b, step, vehicle, start, end)
-                    if violation:
-                        problem = violation.message
-        if problem and not a.override_reason:
+                    found = found + engine.bay_problems(b, step, vehicle, start, end)
+            if problem is None:
+                problem = next((v.message for v in found if not _excused(a, v)), None)
+        if problem:
             a.status, a.problem = "needs_reassignment", problem
             flagged += 1
         else:
@@ -400,6 +414,18 @@ def revalidate(ctx: Ctx, *, employee_id: UUID | None = None, bay_id: UUID | None
                 bays[a.bay_id].busy.append(iv)
     ctx.tx.flush()
     return flagged
+
+
+def _excused(a: JobAssignment, v: engine.Violation) -> bool:
+    """Did a manager's override on this job cover this problem?
+
+    Never for a rule that can't be overridden (a legally required certification, a
+    double booking), and otherwise only for the rules named when it was overridden.
+    Jobs overridden before the rules were recorded keep the reason's old meaning:
+    it covers any rule a manager may override."""
+    if not v.overridable or not a.override_reason:
+        return False
+    return a.override_codes is None or v.code in a.override_codes
 
 
 def _notify_calendar_changed(ctx: Ctx) -> None:

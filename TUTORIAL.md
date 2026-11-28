@@ -45,7 +45,7 @@ Passwords are the defaults at the top of `scripts/seed_demo.py` (first and third
 
 The demo shop has four bays, five team members with certifications and shifts, five customers each with a work order (most already booked, one left to schedule), parts, a purchase order on the way, two documents, and one phone call.
 
-To start from an empty shop instead, choose **Create an account** on the sign-in page.
+To start from an empty shop instead, choose **Create an account** on the sign-in page. That link is only there while the server has no accounts at all (or when `SHOPPI_ALLOW_SIGNUP=true`); once the demo shop is loaded, add another shop with `python scripts/create_shop.py`.
 
 ## 2. Getting around
 
@@ -159,7 +159,7 @@ Phone-call transcripts. **+ Add transcript** lets you paste or upload one (`.txt
 
 ### History
 
-Every change in the shop, newest first: who, what, when, and the before and after values. Filter by type of record. Visible to everyone on the team. Deleted records stay here.
+Every change in the shop, newest first: who, what, when, and the before and after values. Filter by type of record. Everyone on the team sees the history of the areas they can open; shop settings, members, access grants and other people's requests are for owners and advisors. A deleted work order stays readable here. When a customer or a phone call is deleted, the entries stay (who deleted it, and when) but their contents are removed.
 
 ### Requests
 
@@ -249,4 +249,6 @@ After **Create an account** (leave *Start with typical bays and a service catalo
 | See who changed something | **History**, or the History tab on the record |
 | Change the Diagnosis time or price | **Settings → Services** |
 | Remove a customer or work order | Its page → **Delete** (owners and advisors) |
-| Add a team member's login | **Settings → Members → + Invite someone** |
+| Add a team member's login | **Settings → Members → + Invite someone** (only an owner can add or change an owner) |
+| Change your password, or sign out your other devices | **Settings → Your account** |
+| Forget an assistant conversation | **Delete** at the top of the assistant panel |

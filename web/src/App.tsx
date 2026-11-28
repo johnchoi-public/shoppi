@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { MeProvider, useMeQuery } from "./store";
 import { Shell } from "./Shell";
-import { Invite, Login, Signup } from "./pages/Auth";
+import { Forgot, Invite, Login, Reset, Signup, Verify } from "./pages/Auth";
 import { BaysPage } from "./pages/Bays";
 import { CalendarPage } from "./pages/Calendar";
 import { CallsPage } from "./pages/Calls";
@@ -64,6 +64,16 @@ function StaffApp() {
     return () => window.removeEventListener("shoppi:signed-out", signedOut);
   }, [qc]);
 
+  // One-time links work the same whether or not this browser is signed in.
+  if (["/verify", "/forgot", "/reset"].includes(location.pathname)) {
+    return (
+      <Routes>
+        <Route path="/verify" element={<Verify />} />
+        <Route path="/forgot" element={<Forgot />} />
+        <Route path="/reset" element={<Reset />} />
+      </Routes>
+    );
+  }
   if (me.isLoading) return <Loading />;
   if (!me.data) {
     return (
