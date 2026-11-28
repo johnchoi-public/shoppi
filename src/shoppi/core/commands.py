@@ -33,7 +33,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from shoppi.core.actor import Actor
-from shoppi.core.permissions import RANK, authorize
+from shoppi.core.permissions import RANK, authorize, can_see_entity, permission_map
 from shoppi.core.timeutil import jsonable, localize, localize_json, row_dict, to_local
 from shoppi.db.base import Base
 from shoppi.db.models import AuditLog, ChangeRequest, Membership, Shop, User
@@ -95,13 +95,24 @@ class Ctx:
     tz: ZoneInfo
     # Work to run after the transaction commits (e.g. mirror to an external calendar).
     after_commit: list[Callable[[], None]] = field(default_factory=list)
-    # Set when this run is an approved change request: the approving manager's user id.
+    # Set when this run is a confirmed change request: who confirmed it, and the role
+    # they hold in this shop right now. Confirming is not the same as managing: a
+    # mechanic confirms their own assistant proposals, and one with edit rights on an
+    # area may approve a colleague's request there.
     approved_by: UUID | None = None
+    approver_role: str | None = None
+    _permissions: dict[str, str] | None = None
 
     @property
     def manager_authority(self) -> bool:
-        """True if a manager is behind this action (acting directly, or having approved it)."""
-        return self.actor.is_manager or self.actor.role == "system" or self.approved_by is not None
+        """True if an owner or advisor is behind this action: acting directly, or having approved it."""
+        return self.actor.is_manager or self.actor.role == "system" or self.approver_role in ("owner", "advisor")
+
+    def permissions(self) -> dict[str, str]:
+        """The actor's level on every area (worked out once per transaction)."""
+        if self._permissions is None:
+            self._permissions = permission_map(self.tx, self.actor)
+        return self._permissions
 
     def local(self, dt: datetime | None) -> datetime | None:
         return localize(dt, self.tz)
@@ -247,6 +258,20 @@ def execute(actor: Actor, name: str, raw_args: dict | BaseModel | None = None) -
     return {"status": "pending", "change_request": _propose(actor, spec, args, needs)}
 
 
+def ensure_can_submit(actor: Actor, name: str) -> None:
+    """Raise unless `actor` could run this command, or at least propose it.
+
+    For callers that have expensive work to do before `execute()` (parsing an
+    upload): someone with no access to the area is turned away first."""
+    spec = COMMANDS.get(name)
+    if spec is None:
+        raise NotFound(f"unknown command {name}")
+    with tenant_tx(actor) as tx:
+        level = authorize(tx, actor, spec.vertical)
+    if level == "none" or (spec.managers_only and not (actor.is_manager or actor.role == "system")):
+        raise Forbidden(f"You don't have access to {spec.vertical.replace('_', ' ')}.")
+
+
 def _apply(actor: Actor, spec: Spec, args: BaseModel, *, change_request_id: UUID | None = None,
            approved_by: UUID | None = None, extra: Callable[[Ctx, Any], None] | None = None):
     try:
@@ -254,6 +279,9 @@ def _apply(actor: Actor, spec: Spec, args: BaseModel, *, change_request_id: UUID
                        change_request_id=change_request_id, approved_by=approved_by) as tx:
             ctx = _ctx(tx, actor)
             ctx.approved_by = approved_by
+            if approved_by is not None:
+                ctx.approver_role = tx.scalar(select(Membership.role).where(
+                    Membership.user_id == approved_by, Membership.shop_id == actor.shop_id, Membership.status == "active"))
             result = jsonable(spec.handler(ctx, args), ctx.tz)
             if extra:
                 extra(ctx, result)
@@ -311,7 +339,14 @@ def _propose(actor: Actor, spec: Spec, args: BaseModel, needs: str) -> dict:
 
 def change_request_out(ctx: Ctx, cr: ChangeRequest) -> dict:
     out = ctx.out(cr)
-    out["preview"] = localize_json(cr.preview, ctx.tz)
+    preview = list(cr.preview or [])
+    # The dry run records every row the command would touch, including rows in areas
+    # the requester can't open. They see only the parts they could look up anyway.
+    if not ctx.actor.is_manager:
+        perms = ctx.permissions()
+        preview = [p for p in preview if can_see_entity(perms, p.get("entity_type") or "", p.get("after") or p.get("before"))]
+    out["preview_hidden"] = len(cr.preview or []) - len(preview)
+    out["preview"] = localize_json(preview, ctx.tz)
     can_self = cr.needs == "self" and cr.requester_id == ctx.actor.user_id
     out["can_decide"] = cr.status == "pending" and (can_self or ctx.actor.is_manager)
     out["can_cancel"] = cr.status == "pending" and cr.requester_id == ctx.actor.user_id
@@ -399,3 +434,37 @@ def patch(row, args: BaseModel, *, skip: tuple[str, ...] = ("id",)) -> None:
 
 def local_iso(dt: datetime | None, tz: ZoneInfo) -> str | None:
     return to_local(dt, tz)
+
+
+def forget_rows(ctx: Ctx, deleted: dict[str, list]) -> None:
+    """Call after deleting rows for good (`deleted` maps table name -> row ids).
+
+    The rows are gone, but copies of them are not: the change history keeps
+    before/after images, and a change request about them keeps its arguments, a
+    preview and a result. This blanks all of those, so "permanently delete" means
+    it. What stays is the fact of each change (who, what kind, when) without the
+    contents. See redact_audit in db/rls.py.
+    """
+    ctx.tx.flush()  # redact_audit refuses to touch the history of rows that still exist
+    everything: list[str] = []
+    for table, ids in deleted.items():
+        ids = [str(i) for i in ids if i is not None]
+        if ids:
+            ctx.tx.execute(text("SELECT redact_audit(:t, CAST(:ids AS uuid[]))"), {"t": table, "ids": ids})
+            everything += ids
+    if not everything:
+        return
+    # Any change request that mentions one of those rows was about it. One still
+    # pending can no longer be applied, so it is closed.
+    ctx.tx.execute(text(
+        "UPDATE change_requests SET"
+        "  args = jsonb_build_object('redacted', true),"
+        "  result = CASE WHEN result IS NULL THEN NULL ELSE jsonb_build_object('redacted', true) END,"
+        "  preview = COALESCE((SELECT jsonb_agg((e - 'before' - 'after') || jsonb_build_object('redacted', true) ORDER BY n)"
+        "                        FROM jsonb_array_elements(preview) WITH ORDINALITY AS x(e, n)), '[]'::jsonb),"
+        "  note = CASE WHEN status = 'pending' THEN 'The record this was about has been deleted.' ELSE note END,"
+        "  status = CASE WHEN status = 'pending' THEN 'stale' ELSE status END "
+        "WHERE EXISTS (SELECT 1 FROM unnest(CAST(:ids AS text[])) AS gone(id)"
+        "               WHERE args::text LIKE '%' || gone.id || '%' OR preview::text LIKE '%' || gone.id || '%'"
+        "                  OR COALESCE(result::text, '') LIKE '%' || gone.id || '%')"),
+        {"ids": everything})

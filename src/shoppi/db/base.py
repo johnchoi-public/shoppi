@@ -58,7 +58,7 @@ def is_tenant_table(table) -> bool:
 
 # Tables that are deliberately not scoped by a plain `shop_id = current shop` policy.
 # Each has its own policy (or none) in db/rls.py; anything else must be a tenant table.
-GLOBAL_TABLES = {"shops", "users", "auth_sessions", "memberships", "cert_types", "vin_cache", "audit_log"}
+GLOBAL_TABLES = {"shops", "users", "auth_sessions", "auth_tokens", "memberships", "cert_types", "vin_cache", "audit_log"}
 
 
 def finalize() -> None:

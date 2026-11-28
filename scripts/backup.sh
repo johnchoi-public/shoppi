@@ -15,13 +15,13 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$DEST"
 chmod 700 "$DEST"
 
-# Connection details from the app's own settings (.env); the password goes in
+# Connection details for the schema owner (.env.migrate, or .env on older setups); the password goes in
 # PGPASSWORD rather than on the command line, where other users could see it.
 eval "$("$PYTHON" - <<'PY'
 import shlex
 from sqlalchemy.engine import make_url
-from shoppi.config import get_settings
-u = make_url(get_settings().database_owner_url)
+from shoppi.config import owner_database_url
+u = make_url(owner_database_url())
 for k, v in {"PGHOST": u.host or "localhost", "PGPORT": u.port or 5432, "PGUSER": u.username,
              "PGPASSWORD": u.password or "", "PGDATABASE": u.database}.items():
     print(f"export {k}={shlex.quote(str(v))}")

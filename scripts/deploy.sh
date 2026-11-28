@@ -15,6 +15,10 @@ if [ -z "${SKIP_PULL:-}" ]; then
   git pull --ff-only
 fi
 "$PYTHON" -m pip install -q -e .
+if [ -f .env ] && grep -q '^[[:space:]]*SHOPPI_DATABASE_OWNER_URL=' .env; then
+  echo "Note: .env still holds the schema owner's database URL, where the web app can read it." >&2
+  echo "      Move it out with ./scripts/split_env.sh (./scripts/install_service.sh does this too)." >&2
+fi
 "$PYTHON" scripts/migrate.py
 (cd web && npm ci && npm run build)
 

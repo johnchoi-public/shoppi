@@ -94,3 +94,41 @@ def _mechanics_can_read_calls(tx: Session, actor: Actor) -> bool:
 
 def permission_map(tx: Session, actor: Actor) -> dict[str, str]:
     return {v: authorize(tx, actor, v) for v in VERTICALS}
+
+
+# ---- Who may see a copy of a row ----------------------------------------------------
+#
+# The change history and change-request previews hold copies of rows from every
+# table. A copy is shown only to someone who can at least view the area the table
+# belongs to. A table missing from this map is treated as `admin`, so a new table
+# is hidden from non-managers until it is placed (tests/test_permissions.py checks
+# that every audited table is listed).
+ENTITY_AREA: dict[str, str] = {
+    "customers": "customers", "vehicles": "customers",
+    "work_orders": "work_orders", "work_order_lines": "work_orders",
+    "job_assignments": "schedule", "calendar_events": "schedule",
+    "employees": "team", "employee_certs": "team", "cert_types": "team",
+    "shifts": "shifts", "time_off": "shifts",
+    "bays": "bays", "bay_hours": "bays", "bay_closures": "bays", "bay_equipment": "bays",
+    "parts": "inventory", "stock_movements": "inventory", "part_reservations": "inventory", "purchase_orders": "inventory",
+    "po_lines": "inventory", "suppliers": "inventory", "supplier_part_links": "inventory",
+    "service_types": "services", "service_steps": "services", "step_cert_requirements": "services", "service_parts": "services",
+    "intake_links": "intake", "intake_submissions": "intake",
+    "documents": "documents",
+    "calls": "communications", "call_transcripts": "communications",
+    # Shop settings, who has access to what, and other people's proposals.
+    "shops": "admin", "memberships": "admin", "invites": "admin", "integration_credentials": "admin",
+    "access_requests": "admin", "permission_grants": "admin", "change_requests": "admin",
+}
+
+
+def entity_area(entity_type: str, row: dict | None = None) -> str:
+    """The area someone must be able to view to see a copy of this row."""
+    # A phone call's transcript is filed as a document titled with the caller's name or number.
+    if entity_type == "documents" and (row or {}).get("kind") == "call_transcript":
+        return "communications"
+    return ENTITY_AREA.get(entity_type, "admin")
+
+
+def can_see_entity(perms: dict[str, str], entity_type: str, row: dict | None = None) -> bool:
+    return perms.get(entity_area(entity_type, row), "none") != "none"

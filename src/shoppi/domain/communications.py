@@ -22,7 +22,7 @@ from pydantic import AwareDatetime, BaseModel, Field, NaiveDatetime
 from sqlalchemy import delete, select
 
 from shoppi.core.actor import Actor
-from shoppi.core.commands import Ctx, IdArg, Invalid, command, query
+from shoppi.core.commands import Ctx, IdArg, Invalid, command, forget_rows, query
 from shoppi.core.timeutil import normalize_phone
 from shoppi.db.models import Call, CallTranscript, Customer, Document, IntakeSubmission, Vehicle
 from shoppi.db.session import tenant_tx
@@ -103,15 +103,28 @@ def set_extractor(fn: Extractor | None) -> None:
 # ---- Ingest -----------------------------------------------------------------------
 
 
+def delete_calls(ctx: Ctx, call_ids: list[UUID]) -> None:
+    """Remove calls for good: the call, its transcript, the copy indexed for search,
+    and what the change history recorded about each of them.
+
+    A draft intake made from a call stays in the review queue as its own record,
+    no longer linked to the call."""
+    if not call_ids:
+        return
+    transcripts = ctx.tx.scalars(select(CallTranscript.id).where(CallTranscript.call_id.in_(call_ids))).all()
+    documents = ctx.tx.scalars(select(Document.id).where(Document.call_id.in_(call_ids))).all()
+    for sub in ctx.tx.scalars(select(IntakeSubmission).where(IntakeSubmission.call_id.in_(call_ids))):
+        sub.call_id = None
+    ctx.tx.flush()
+    ctx.tx.execute(delete(Call).where(Call.id.in_(call_ids)))  # transcript and document rows cascade
+    forget_rows(ctx, {"calls": list(call_ids), "call_transcripts": list(transcripts), "documents": list(documents)})
+
+
 def _apply_retention(ctx: Ctx) -> None:
     days = (ctx.shop.settings or {}).get("call_retention_days")
     if days:
         cutoff = ctx.now() - timedelta(days=int(days))
-        old = select(Call.id).where(Call.started_at < cutoff)
-        for sub in ctx.tx.scalars(select(IntakeSubmission).where(IntakeSubmission.call_id.in_(old))):
-            sub.call_id = None
-        ctx.tx.flush()
-        ctx.tx.execute(delete(Call).where(Call.started_at < cutoff))
+        delete_calls(ctx, list(ctx.tx.scalars(select(Call.id).where(Call.started_at < cutoff))))
 
 
 @command("communications.ingest_transcript", vertical="communications", external=True, agent=False,
@@ -262,13 +275,10 @@ def calls_assign(ctx: Ctx, args: AssignIn) -> dict:
 
 
 @command("calls.delete", vertical="communications", managers_only=True, agent=False,
-         description="Permanently delete a phone call and its transcript.")
+         description="Permanently delete a phone call and its transcript, including from the change history.")
 def calls_delete(ctx: Ctx, args: IdArg) -> dict:
     call = ctx.get(Call, args.id, "Call")
-    for sub in ctx.tx.scalars(select(IntakeSubmission).where(IntakeSubmission.call_id == call.id)):
-        sub.call_id = None
-    ctx.tx.flush()
-    ctx.tx.delete(call)
+    delete_calls(ctx, [call.id])
     return {"ok": True}
 
 

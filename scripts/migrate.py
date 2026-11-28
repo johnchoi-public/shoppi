@@ -15,7 +15,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import create_engine, text
 
-from shoppi.config import get_settings
+from shoppi.config import owner_database_url
 from shoppi.db import rls
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,10 +23,10 @@ CHECKPOINT_TABLES = ("checkpoints", "checkpoint_blobs", "checkpoint_writes", "ch
 
 
 def main() -> None:
-    settings = get_settings()
+    owner_url = owner_database_url()
     command.upgrade(Config(str(ROOT / "alembic.ini")), "head")
 
-    engine = create_engine(settings.database_owner_url)
+    engine = create_engine(owner_url)
     with engine.begin() as conn:
         import shoppi.db.models  # noqa: F401
 
@@ -36,7 +36,7 @@ def main() -> None:
     try:
         from langgraph.checkpoint.postgres import PostgresSaver
 
-        conninfo = settings.database_owner_url.replace("postgresql+psycopg://", "postgresql://")
+        conninfo = owner_url.replace("postgresql+psycopg://", "postgresql://")
         with PostgresSaver.from_conn_string(conninfo) as saver:
             saver.setup()
         with engine.begin() as conn:

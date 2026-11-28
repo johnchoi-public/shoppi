@@ -245,7 +245,9 @@ function show(v: any): string {
   return typeof v === "object" ? JSON.stringify(v) : String(v);
 }
 
-export function Diff({ op, before, after, changed }: { op: string; before?: any; after?: any; changed?: string[] | null }) {
+export function Diff({ op, before, after, changed, redacted }: { op: string; before?: any; after?: any; changed?: string[] | null; redacted?: boolean }) {
+  // The record was permanently deleted: the history keeps that this change happened, not what it said.
+  if (redacted || before?.redacted === true || after?.redacted === true) return <span className="text-xs text-slate-400">Details removed when this record was permanently deleted.</span>;
   const source = (op === "insert" ? after : before) ?? {};
   const keys = (op === "update" ? (changed ?? []) : Object.keys(source).filter((k) => source[k] != null && source[k] !== "" && source[k] !== false)).filter((k) => !hidden(k));
   if (!keys.length) return <span className="text-xs text-slate-400">{op === "update" ? "Reassigned" : "No details"}</span>;

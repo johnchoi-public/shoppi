@@ -1,5 +1,6 @@
 # Template: scripts/install_service.sh fills in @USER@, @APP_DIR@ and @PYTHON@
 # and installs the result as /etc/systemd/system/shoppi.service.
+# The sandbox the service runs in is a separate drop-in: deploy/shoppi-hardening.conf.
 [Unit]
 Description=shoppi web app
 After=network-online.target postgresql.service ollama.service

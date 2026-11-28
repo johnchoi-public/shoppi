@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useState, type FormEvent } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { get } from "../api";
+import { get, post } from "../api";
 import { useCan, useMe, useQ, useRun } from "../store";
 import { cx, fmtDateTime, fmtMinutes, fmtMoney, GVWR_CLASSES, POWERTRAINS, WEEKDAYS } from "../lib";
 import { Badge, Button, Card, Checkbox, Empty, Field, Input, Loading, Modal, Notice, PageHeader, Select, StatusBadge, Table, Tabs, Textarea, useForm, useToast } from "../ui";
@@ -10,7 +11,8 @@ export function SettingsPage() {
   const { tab = "shop" } = useParams();
   const nav = useNavigate();
   const can = useCan();
-  const tabs: [string, string][] = [["shop", "Shop"], ["services", "Services"], ["bays", "Bays"], ["members", "Members"], ...(can.manager ? [["integrations", "Integrations"] as [string, string]] : [])];
+  const tabs: [string, string][] = [["shop", "Shop"], ["services", "Services"], ["bays", "Bays"], ["members", "Members"],
+    ...(can.manager ? [["integrations", "Integrations"] as [string, string]] : []), ["account", "Your account"]];
   return (
     <div>
       <PageHeader title="Settings" />
@@ -20,6 +22,93 @@ export function SettingsPage() {
       {tab === "bays" && <Bays />}
       {tab === "members" && <Members />}
       {tab === "integrations" && can.manager && <Integrations />}
+      {tab === "account" && <Account />}
+    </div>
+  );
+}
+
+// ---- Your account -----------------------------------------------------------------
+
+/** The signed-in person's own sign-in: password, other devices, Google. */
+function Account() {
+  const toast = useToast();
+  const [params] = useSearchParams();
+  const account = useQuery<any>({ queryKey: ["account"], queryFn: () => get("/api/auth/account") });
+  const [f, set, setAll] = useForm({ current_password: "", new_password: "", again: "" });
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (account.isLoading || !account.data) return <Loading />;
+  const a = account.data;
+
+  async function changePassword(e: FormEvent) {
+    e.preventDefault();
+    if (f.new_password !== f.again) {
+      setError("The two new passwords don't match.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const r = await post("/api/auth/password", { current_password: f.current_password, new_password: f.new_password });
+      setAll({ current_password: "", new_password: "", again: "" });
+      toast(r.sessions_ended ? "Password changed. Your other devices were signed out." : "Password changed.");
+      account.refetch();
+    } catch (err: any) {
+      setError(err?.message ?? "Something went wrong.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function signOutOthers() {
+    try {
+      await post("/api/auth/sessions/revoke_others");
+      toast("Signed out everywhere else.");
+      account.refetch();
+    } catch (err: any) {
+      toast(err?.message ?? "Something went wrong.", "error");
+    }
+  }
+  async function connectGoogle() {
+    try {
+      const { url } = await post("/api/auth/google/connect");
+      location.assign(url);
+    } catch (err: any) {
+      toast(err?.message ?? "Couldn't start the connection.", "error");
+    }
+  }
+
+  return (
+    <div className="grid max-w-3xl gap-4">
+      {params.get("error") && <Notice tone="red">{params.get("error")}</Notice>}
+      {params.get("connected") === "google" && <Notice tone="green">Google is connected. You can now sign in with Google.</Notice>}
+      <Card title="Password">
+        <p className="mb-3 text-sm text-slate-500">Signed in as <b>{a.email}</b>. Changing your password signs you out on every other device.</p>
+        <form onSubmit={changePassword} className="max-w-sm space-y-3">
+          {error && <Notice tone="red">{error}</Notice>}
+          {a.has_password && <Field label="Current password"><Input type="password" required autoComplete="current-password" value={f.current_password} onChange={set("current_password")} /></Field>}
+          <Field label="New password" hint="At least 8 characters."><Input type="password" required minLength={8} autoComplete="new-password" value={f.new_password} onChange={set("new_password")} /></Field>
+          <Field label="New password again"><Input type="password" required minLength={8} autoComplete="new-password" value={f.again} onChange={set("again")} /></Field>
+          <Button type="submit" variant="primary" busy={busy}>Change password</Button>
+        </form>
+      </Card>
+      <Card title="Other devices">
+        <p className="mb-3 text-sm text-slate-500">
+          {a.other_sessions > 0
+            ? <>You're also signed in on <b>{a.other_sessions}</b> other {a.other_sessions === 1 ? "browser or device" : "browsers or devices"}. Sign them out if you've lost one or used a shared computer.</>
+            : "You're only signed in here."}
+        </p>
+        <Button onClick={signOutOthers} disabled={a.other_sessions === 0}>Sign out everywhere else</Button>
+      </Card>
+      {a.google && (
+        <Card title="Google sign-in">
+          {a.google_linked
+            ? <p className="text-sm text-slate-600">Connected. You can sign in with the Google account for <b>{a.email}</b>.</p>
+            : <>
+                <p className="mb-3 text-sm text-slate-500">Connect the Google account for <b>{a.email}</b> to sign in with Google as well as your password.</p>
+                <Button onClick={connectGoogle}>Connect Google</Button>
+              </>}
+        </Card>
+      )}
     </div>
   );
 }
@@ -334,10 +423,14 @@ function Members() {
   const [inviting, setInviting] = useState(false);
   const [link, setLink] = useState<string | null>(null);
   if (data.isLoading) return <Loading />;
+  // Who owns the shop is the owners' decision: an advisor manages everyone else.
+  const isOwner = me.user.role === "owner";
+  const roles: [string, string][] = [...(isOwner ? [["owner", "Owner"] as [string, string]] : []), ["advisor", "Advisor"], ["mechanic", "Mechanic"]];
+  const manages = (m: any) => can.manager && m.user_id !== me.user.id && (isOwner || m.role !== "owner");
   return (
     <>
       <div className="mb-3 flex items-center justify-between gap-3">
-        <p className="text-sm text-slate-500">Owners and advisors can change everything. Mechanics can view, and their changes go to an owner or advisor for approval unless they've been given edit access to an area.</p>
+        <p className="text-sm text-slate-500">Owners and advisors can change everything. Mechanics can view, and their changes go to an owner or advisor for approval unless they've been given edit access to an area. Only an owner can add, change or remove an owner.</p>
         {can.manager && <Button variant="primary" onClick={() => setInviting(true)}>+ Invite someone</Button>}
       </div>
       <div className="card">
@@ -347,12 +440,12 @@ function Members() {
               <td className="td font-medium">{m.name}{m.user_id === me.user.id && <span className="ml-1 text-xs text-slate-400">(you)</span>}</td>
               <td className="td">{m.email}</td>
               <td className="td">
-                {can.manager && m.user_id !== me.user.id
-                  ? <Select className="w-32" value={m.role} onChange={(e) => run("members.update", { membership_id: m.id, role: e.target.value }, { ok: "Role changed." })} options={[["owner", "Owner"], ["advisor", "Advisor"], ["mechanic", "Mechanic"]]} />
+                {manages(m)
+                  ? <Select className="w-32" value={m.role} onChange={(e) => run("members.update", { membership_id: m.id, role: e.target.value }, { ok: "Role changed." })} options={roles} />
                   : <span className="capitalize">{m.role}</span>}
               </td>
               <td className="td"><StatusBadge status={m.status} /></td>
-              <td className="td text-right">{can.manager && m.user_id !== me.user.id && <Button size="sm" variant="ghost" onClick={() => run("members.update", { membership_id: m.id, status: m.status === "active" ? "disabled" : "active" }, { ok: m.status === "active" ? "Login disabled." : "Login restored." })}>{m.status === "active" ? "Disable login" : "Restore login"}</Button>}</td>
+              <td className="td text-right">{manages(m) && <Button size="sm" variant="ghost" onClick={() => run("members.update", { membership_id: m.id, status: m.status === "active" ? "disabled" : "active" }, { ok: m.status === "active" ? "Login disabled." : "Login restored." })}>{m.status === "active" ? "Disable login" : "Restore login"}</Button>}</td>
             </tr>
           ))}
         </Table>
@@ -378,7 +471,10 @@ function Members() {
 
 function InviteModal({ employees, members, onClose, onLink }: { employees: any[]; members: any[]; onClose: () => void; onLink: (l: string) => void }) {
   const run = useRun();
+  const me = useMe();
   const [f, set] = useForm({ email: "", role: "mechanic", employee_id: "" });
+  const roles: [string, string][] = [["mechanic", "Mechanic (view, request changes)"], ["advisor", "Advisor (full access)"],
+    ...(me.user.role === "owner" ? [["owner", "Owner (full access, and decides who the owners are)"] as [string, string]] : [])];
   const linked = new Set(members.map((m) => m.employee_id));
   const free = employees.filter((e) => e.active && !linked.has(e.id));
   return (
@@ -388,7 +484,7 @@ function InviteModal({ employees, members, onClose, onLink }: { employees: any[]
     }}>Create invite</Button></>}>
       <div className="space-y-3">
         <Field label="Email"><Input type="email" autoFocus value={f.email} onChange={set("email")} /></Field>
-        <Field label="Role"><Select value={f.role} onChange={set("role")} options={[["mechanic", "Mechanic (view, request changes)"], ["advisor", "Advisor (full access)"], ["owner", "Owner (full access)"]]} /></Field>
+        <Field label="Role"><Select value={f.role} onChange={set("role")} options={roles} /></Field>
         <Field label="This person is" hint="Link the login to an existing employee so they see their own jobs."><Select value={f.employee_id} onChange={set("employee_id")} placeholder="Someone new (create an employee record)" options={free.map((e) => [e.id, e.name] as const)} /></Field>
       </div>
     </Modal>

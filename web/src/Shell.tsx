@@ -88,6 +88,7 @@ export function Shell() {
               {me.shops.filter((s) => s.shop_id !== me.shop.id).map((s) => (
                 <button key={s.shop_id} onClick={() => switchShop(s.shop_id)} className="block w-full px-3 py-1.5 text-left text-sm hover:bg-slate-50">Switch to {s.shop_name}</button>
               ))}
+              <button onClick={() => { setMenu(false); nav("/settings/account"); }} className="block w-full px-3 py-1.5 text-left text-sm hover:bg-slate-50">Password & sign-in</button>
               <button onClick={logout} className="block w-full px-3 py-1.5 text-left text-sm hover:bg-slate-50">Sign out</button>
             </div>
           )}

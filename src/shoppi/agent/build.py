@@ -17,6 +17,7 @@ from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphBubbleUp
 
+from shoppi.agent.memory import thread_key
 from shoppi.agent.prompt import build_system_prompt
 from shoppi.agent.tools import build_tools
 from shoppi.core.actor import Actor
@@ -81,7 +82,4 @@ def build_agent(model: BaseChatModel, checkpointer=None, tools=None):
     )
 
 
-def thread_key(actor: Actor, thread_id) -> str:
-    """Checkpointer key. Derived on the server from the session, so one user can
-    never read another user's (or another shop's) conversation by guessing an id."""
-    return f"{actor.shop_id}:{actor.user_id}:{thread_id}"
+__all__ = ["ModelCallFailed", "ToolCallFailed", "build_agent", "thread_key"]

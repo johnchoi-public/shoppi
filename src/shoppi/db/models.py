@@ -71,6 +71,9 @@ class User(Base):
     name: Mapped[str] = mapped_column(Text)
     password_hash: Mapped[str | None] = mapped_column(Text)
     google_sub: Mapped[str | None] = mapped_column(Text, unique=True)
+    # Set once the person has shown they control this mailbox (an emailed link, or a
+    # Google sign-in for the same address). NULL = never shown: invited or pre-email accounts.
+    email_verified_at: Mapped[datetime | None] = mapped_column(TZ)
     created_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
 
 
@@ -80,6 +83,22 @@ class AuthSession(Base):
     token_hash: Mapped[str] = mapped_column(Text, primary_key=True)
     user_id: Mapped[UUID] = _uuid(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     shop_id: Mapped[UUID] = _uuid(ForeignKey("shops.id", ondelete="CASCADE"))
+    created_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(TZ)
+
+
+class AuthToken(Base):
+    """One-time links, stored by hash: a sign-up waiting for its emailed link to be
+    opened (no user exists until then), or a password reset."""
+
+    __tablename__ = "auth_tokens"
+
+    token_hash: Mapped[str] = mapped_column(Text, primary_key=True)
+    purpose: Mapped[str] = mapped_column(Text)  # signup | reset
+    user_id: Mapped[UUID | None] = _uuid(ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
+    email: Mapped[str | None] = mapped_column(Text, index=True)
+    # signup: {shop_name, name, timezone, starter, password_hash}
+    payload: Mapped[dict | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(TZ)
 
@@ -391,7 +410,10 @@ class JobAssignment(TenantMixin, Base):
     status: Mapped[str] = mapped_column(Text, default="planned", index=True)
     started_at: Mapped[datetime | None] = mapped_column(TZ)
     finished_at: Mapped[datetime | None] = mapped_column(TZ)
+    # Set only when a manager really overrode something: their reason, and the codes of
+    # the scheduling rules it covers (the only problems later re-checks will let pass).
     override_reason: Mapped[str | None] = mapped_column(Text)
+    override_codes: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
     problem: Mapped[str | None] = mapped_column(Text)  # why it needs reassignment
 
 
