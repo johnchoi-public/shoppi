@@ -1,8 +1,9 @@
 // The landing page: what needs attention right now.
+import { useEffect, useReducer, useState } from "react";
 import { Link } from "react-router-dom";
-import { useCan, useMe, useNow, useQ } from "../store";
-import { addDays, fmtDate, fmtDay, fmtTime, iso, parse, startOfDay } from "../lib";
-import { Badge, Card, Empty, Loading, PageHeader, StatusBadge } from "../ui";
+import { useCan, useMe, useNow, useQ, useRun } from "../store";
+import { addDays, fmtDate, fmtDay, fmtTime, iso, pad, parse, startOfDay } from "../lib";
+import { Badge, Button, Card, Empty, Loading, PageHeader, StatusBadge } from "../ui";
 
 export function TodayPage() {
   const me = useMe();
@@ -55,6 +56,7 @@ export function TodayPage() {
         </Card>
 
         <div className="space-y-4">
+          {can.view("work_orders") && <CheckIn />}
           {flagged.length > 0 && (
             <Card title="Jobs that need reassigning" pad={false}>
               <ul className="divide-y divide-slate-100">
@@ -97,6 +99,71 @@ export function TodayPage() {
       </div>
     </div>
   );
+}
+
+/**
+ * The front desk's list of who is due in today. "Checked In" records that the
+ * customer has arrived; from then on their row counts how long they have waited.
+ */
+function CheckIn() {
+  const can = useCan();
+  const run = useRun();
+  const arrivals = useQ<any[]>("work_orders.arrivals", {}, { refetchInterval: 60_000 });
+  const [busy, setBusy] = useState<string | null>(null);
+  const canCheckIn = can.edit("work_orders");
+
+  const act = async (id: string, name: string, ok: string) => {
+    setBusy(id);
+    await run(name, { id }, { ok });
+    // Hold the button until the list has caught up, so it can't be pressed twice.
+    await arrivals.refetch({ cancelRefetch: false });
+    setBusy(null);
+  };
+
+  return (
+    <Card title="Customer check-in" pad={false}>
+      {arrivals.isLoading ? <Loading /> : !arrivals.data?.length ? <Empty title="No customers expected today" /> : (
+        <ul className="divide-y divide-slate-100">
+          {arrivals.data.map((a) => (
+            <li key={a.id} className="flex items-center gap-3 px-4 py-2 text-sm">
+              <span className="w-14 shrink-0 text-xs text-slate-500">{fmtTime(a.expected_at)}</span>
+              <span className="min-w-0 flex-1 truncate">
+                <Link className="link font-medium" to={`/work-orders/${a.id}`}>{a.customer_name}</Link>
+                <span className="ml-2 text-slate-500">{a.vehicle_title} · #{a.number}</span>
+              </span>
+              {a.waiting_seconds != null ? (
+                <span className="flex shrink-0 items-center gap-1">
+                  <span className="text-slate-600" title={`Checked in at ${fmtTime(a.checked_in_at)}`}>Waiting <WaitTimer seconds={a.waiting_seconds} asOf={arrivals.dataUpdatedAt} /></span>
+                  {canCheckIn && <Button size="sm" variant="ghost" busy={busy === a.id} onClick={() => act(a.id, "work_orders.undo_check_in", `${a.customer_name}'s check-in was undone.`)}>Undo</Button>}
+                </span>
+              ) : canCheckIn ? <Button size="sm" variant="primary" className="shrink-0" busy={busy === a.id} onClick={() => act(a.id, "work_orders.check_in", `${a.customer_name} is checked in.`)}>Checked In</Button>
+              : <span className="shrink-0 text-xs text-slate-400">Not checked in</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+/**
+ * A running clock. The server said the wait was `seconds` long at the moment the
+ * list was loaded (`asOf`, on this browser's clock), so all that is counted here is
+ * the time since then: a device whose clock is wrong still shows the right wait.
+ */
+function WaitTimer({ seconds, asOf }: { seconds: number; asOf: number }) {
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  const waitedMs = () => Math.max(0, seconds * 1000 + (Date.now() - asOf));
+  useEffect(() => {
+    // Redraw just after each whole second of the wait, so the clock never skips or repeats one.
+    let timer: number;
+    const next = () => { timer = window.setTimeout(() => { redraw(); next(); }, 1010 - (waitedMs() % 1000)); };
+    next();
+    return () => clearTimeout(timer);
+  }, [seconds, asOf]);
+  const total = Math.floor(waitedMs() / 1000);
+  const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
+  return <span role="timer" className="font-medium tabular-nums text-slate-900">{h ? `${h}:${pad(m)}` : m}:{pad(s)}</span>;
 }
 
 function Stat({ label, value, to, tone }: { label: string; value: any; to: string; tone?: "red" | "teal" }) {

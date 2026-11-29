@@ -81,7 +81,14 @@ Then look at the result:
 
 ### Today
 
-The start page. Four counters (jobs today, bays in use, intake waiting for review, items needing attention), today's schedule, work orders not yet scheduled, jobs that need reassigning, certifications about to expire, and parts to reorder. Each links to the place where you deal with it.
+The start page. Four counters (jobs today, bays in use, intake waiting for review, items needing attention), today's schedule, the customer check-in box, work orders not yet scheduled, jobs that need reassigning, certifications about to expire, and parts to reorder. Each links to the place where you deal with it.
+
+**Customer check-in** lists the customers due in today, earliest first: every open work order with a job starting today, unless its vehicle is already in the shop from an earlier day.
+
+- Press **Checked In** when the customer arrives. From then on their row shows how long they have been waiting, counting up. **Undo** takes back a wrong press.
+- Click the customer's name to open their work order.
+- A customer leaves the list when their work order is completed or cancelled.
+- Owners and advisors (and anyone with edit access to work orders) can check customers in; everyone else who can see work orders sees the list and the waiting times. Who pressed the button is in the work order's **History**.
 
 ### Calendar
 
@@ -237,6 +244,7 @@ After **Create an account** (leave *Start with typical bays and a service catalo
 | I want to… | Go to |
 |---|---|
 | Check in a walk-in customer | **+ New customer intake** (top bar) |
+| Mark a booked customer as arrived, and see how long they've waited | **Today → Customer check-in** |
 | See who's working on what right now | **Bays** |
 | Move a job | **Calendar**, drag it; or the work order → **Reschedule** |
 | Find out why a job can't be booked | The time picker lists the reasons and what would fix them |
