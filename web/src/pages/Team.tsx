@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useCan, useNow, useQ, useRun } from "../store";
-import { addDays, cx, fmtDate, fmtDay, fmtTime, iso, isoDate, parse, sameDay, startOfWeek, WEEKDAYS } from "../lib";
+import { addDays, cx, fmtDate, fmtDay, fmtTime, iso, isoDate, parse, sameDay, startOfWeek, WEEKDAYS, WEEKDAYS_SUNDAY_FIRST } from "../lib";
 import { AccessBanner } from "../parts/shared";
 import { Badge, Button, Card, Checkbox, Empty, Field, Input, Loading, Modal, PageHeader, Select, StatusBadge, Tabs, useForm } from "../ui";
 
@@ -134,7 +134,7 @@ function Shifts() {
       <div className="card overflow-x-auto">
         {data.isLoading ? <Loading /> : !staff.length ? <Empty title="No mechanics yet">Add your mechanics under People first.</Empty> : (
           <table className="min-w-full border-collapse text-sm">
-            <thead><tr className="bg-slate-50"><th className="th w-40">Mechanic</th>{days.map((d, i) => <th key={i} className={cx("th", sameDay(d, now) && "text-brand-700")}>{WEEKDAYS[i]} {d.getDate()}</th>)}</tr></thead>
+            <thead><tr className="bg-slate-50"><th className="th w-40">Mechanic</th>{days.map((d, i) => <th key={i} className={cx("th", sameDay(d, now) && "text-brand-700")}>{fmtDay(d, { weekday: "short" })} {d.getDate()}</th>)}</tr></thead>
             <tbody>
               {staff.map((e) => (
                 <tr key={e.id} className="border-t border-slate-100">
@@ -193,7 +193,7 @@ function ShiftModal({ initial, staff, week, onClose }: { initial: any; staff: an
         <Checkbox label="Repeat every week" checked={f.repeat} onChange={set("repeat")} />
         {f.repeat && (
           <>
-            <div className="flex gap-1">{WEEKDAYS.map((d, i) => <button key={d} aria-pressed={days.includes(i)} onClick={() => setDays((x) => (x.includes(i) ? x.filter((y) => y !== i) : [...x, i]))} className={cx("rounded border px-2 py-1 text-xs font-medium", days.includes(i) ? "border-brand-600 bg-brand-50 text-brand-800" : "border-slate-300 text-slate-500")}>{d}</button>)}</div>
+            <div className="flex gap-1">{WEEKDAYS_SUNDAY_FIRST.map((i) => <button key={i} aria-pressed={days.includes(i)} onClick={() => setDays((x) => (x.includes(i) ? x.filter((y) => y !== i) : [...x, i]))} className={cx("rounded border px-2 py-1 text-xs font-medium", days.includes(i) ? "border-brand-600 bg-brand-50 text-brand-800" : "border-slate-300 text-slate-500")}>{WEEKDAYS[i]}</button>)}</div>
             <Field label="Until"><Input type="date" value={f.until} onChange={set("until")} /></Field>
           </>
         )}

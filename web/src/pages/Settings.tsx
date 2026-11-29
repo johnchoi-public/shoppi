@@ -3,7 +3,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { get, post } from "../api";
 import { useCan, useMe, useQ, useRun } from "../store";
-import { cx, fmtDateTime, fmtMinutes, fmtMoney, GVWR_CLASSES, INTAKE_SCREEN_MAX, POWERTRAINS, WEEKDAYS } from "../lib";
+import { cx, fmtDateTime, fmtMinutes, fmtMoney, GVWR_CLASSES, INTAKE_SCREEN_MAX, POWERTRAINS, WEEKDAYS, WEEKDAYS_SUNDAY_FIRST } from "../lib";
 import { Badge, Button, Card, Checkbox, Empty, Field, Input, Loading, Modal, Notice, PageHeader, Select, StatusBadge, Table, Tabs, Textarea, useForm, useToast } from "../ui";
 import { CloseBayModal } from "./Bays";
 
@@ -166,8 +166,8 @@ function ShopForm({ shop, canEdit, run }: { shop: any; canEdit: boolean; run: an
 function HoursEditor({ value, onChange, disabled }: { value: Record<string, string[] | null>; onChange: (v: Record<string, string[] | null>) => void; disabled?: boolean }) {
   return (
     <div className="space-y-1.5">
-      {WEEKDAYS.map((day, i) => {
-        const pair = value[String(i)];
+      {WEEKDAYS_SUNDAY_FIRST.map((i) => {
+        const day = WEEKDAYS[i], pair = value[String(i)];
         return (
           <div key={day} className="flex items-center gap-2 text-sm">
             <span className="w-10 font-medium text-slate-600">{day}</span>
@@ -423,7 +423,7 @@ function Bays() {
               actions={can.edit("bays") && <><Button size="sm" variant="ghost" onClick={() => setClosing(b)}>Close for a period</Button><Button size="sm" variant="ghost" onClick={() => setEditing(b)}>Edit</Button></>}>
               <p className="text-sm text-slate-600">Vehicles up to class {b.max_gvwr_class}{b.max_weight_lb ? `, ${b.max_weight_lb.toLocaleString()} lb` : ""}{b.max_length_ft ? `, ${b.max_length_ft} ft long` : ""}</p>
               <div className="mt-2 flex flex-wrap gap-1">{b.capabilities.map((c: string) => <Badge key={c}>{data.data.capabilities[c] ?? c}</Badge>)}</div>
-              <p className="mt-2 text-xs text-slate-500">{b.hours.length ? "Own hours: " + b.hours.map((h: any) => `${WEEKDAYS[h.weekday]} ${h.closed ? "closed" : `${h.opens.slice(0, 5)}–${h.closes.slice(0, 5)}`}`).join(", ") : "Follows the shop's opening hours"}</p>
+              <p className="mt-2 text-xs text-slate-500">{b.hours.length ? "Own hours: " + [...b.hours].sort((x: any, y: any) => WEEKDAYS_SUNDAY_FIRST.indexOf(x.weekday) - WEEKDAYS_SUNDAY_FIRST.indexOf(y.weekday)).map((h: any) => `${WEEKDAYS[h.weekday]} ${h.closed ? "closed" : `${h.opens.slice(0, 5)}–${h.closes.slice(0, 5)}`}`).join(", ") : "Follows the shop's opening hours"}</p>
               {b.closures.map((c: any) => (
                 <div key={c.id} className="mt-2 flex items-center justify-between rounded bg-rose-50 px-2 py-1 text-xs text-rose-900">
                   <span>Closed {fmtDateTime(c.starts_at)} – {fmtDateTime(c.ends_at)}{c.reason && ` · ${c.reason}`}</span>
