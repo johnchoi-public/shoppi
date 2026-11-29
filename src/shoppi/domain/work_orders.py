@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, time, timedelta
 from typing import Literal
 from uuid import UUID
 
@@ -242,6 +243,84 @@ def work_orders_set_status(ctx: Ctx, args: StatusIn) -> dict:
             if j.status in ("planned", "needs_reassignment"):
                 j.status = "cancelled"
     wo.status = args.status
+    ctx.tx.flush()
+    return work_order_summary(ctx, wo)
+
+
+# ---- Customer check-in (the Today page) -------------------------------------------
+
+
+def _day_start(ctx: Ctx) -> datetime:
+    """Midnight at the start of the shop's current day."""
+    return datetime.combine(ctx.now().astimezone(ctx.tz).date(), time.min, ctx.tz)
+
+
+def _checked_in_today(ctx: Ctx, wo: WorkOrder) -> bool:
+    """A check-in counts for the day it was made. A work order that was checked in and
+    then moved to a later day starts that day not checked in, instead of showing a
+    customer who has not arrived yet as having waited since the first visit."""
+    return wo.checked_in_at is not None and wo.checked_in_at >= _day_start(ctx)
+
+
+@query("work_orders.arrivals", vertical="work_orders",
+       description="Customers expected to arrive at the shop today: each open work order with a job starting today whose vehicle is not "
+                   "already in the shop, earliest first, with whether the customer has been checked in and how many seconds they have waited.")
+def work_orders_arrivals(ctx: Ctx) -> list[dict]:
+    now, start = ctx.now(), _day_start(ctx)
+    end = datetime.combine(start.date() + timedelta(days=1), time.min, ctx.tz)
+    booked = JobAssignment.status != "cancelled"
+    # Not an arrival: a vehicle that came in on an earlier day and is still here, which
+    # is what a job or bay hold that began before today and runs into it (or is still
+    # under way) says. Work that merely happened on an earlier day does not rule a
+    # work order out: the customer may be coming back for the next part of it.
+    already_here = select(JobAssignment.work_order_id).where(
+        booked, JobAssignment.starts_at < start,
+        or_(JobAssignment.ends_at > start, JobAssignment.status.in_(("in_progress", "paused"))))
+    first = (select(JobAssignment.work_order_id, func.min(JobAssignment.starts_at).label("starts_at"))
+             .where(booked, JobAssignment.starts_at >= start, JobAssignment.starts_at < end,
+                    JobAssignment.work_order_id.not_in(already_here))
+             .group_by(JobAssignment.work_order_id).subquery())
+    # Open work orders only: once the work is completed (or called off) nobody is
+    # expected or waiting any more, so the customer leaves the list.
+    rows = ctx.tx.execute(select(WorkOrder, first.c.starts_at).join(first, first.c.work_order_id == WorkOrder.id)
+                          .where(WorkOrder.status.in_(OPEN_STATUSES)).order_by(first.c.starts_at, WorkOrder.number)).all()
+    customers = {c.id: c for c in ctx.tx.scalars(select(Customer).where(Customer.id.in_({w.customer_id for w, _ in rows})))}
+    vehicles = {v.id: v for v in ctx.tx.scalars(select(Vehicle).where(Vehicle.id.in_({w.vehicle_id for w, _ in rows})))}
+    out = []
+    for wo, expected in rows:
+        customer, vehicle = customers.get(wo.customer_id), vehicles.get(wo.vehicle_id)
+        arrived = _checked_in_today(ctx, wo)
+        out.append({
+            "id": str(wo.id), "number": wo.number, "status": wo.status,
+            "customer_id": str(wo.customer_id), "customer_name": customer.name if customer else "",
+            "vehicle_title": vehicle_title(vehicle) if vehicle else "", "plate": vehicle.plate if vehicle else None,
+            "expected_at": to_local(expected, ctx.tz),
+            "checked_in_at": to_local(wo.checked_in_at, ctx.tz) if arrived else None,
+            # Worked out here, from instants, so the screen only has to count on from it:
+            # no browser clock or daylight-saving change can skew the wait.
+            "waiting_seconds": int((now - wo.checked_in_at).total_seconds()) if arrived else None,
+        })
+    return out
+
+
+@command("work_orders.check_in", vertical="work_orders",
+         description="Record that the customer has arrived for a work order. Their waiting time is counted from this moment.")
+def work_orders_check_in(ctx: Ctx, args: IdArg) -> dict:
+    wo = ctx.get(WorkOrder, args.id, "Work order")
+    if wo.status not in OPEN_STATUSES:
+        raise Conflict(f"This work order is {wo.status}.")
+    # Pressed twice, or by two people: the wait keeps counting from the first press.
+    if not _checked_in_today(ctx, wo):
+        wo.checked_in_at = ctx.now()
+        ctx.tx.flush()
+    return work_order_summary(ctx, wo)
+
+
+@command("work_orders.undo_check_in", vertical="work_orders",
+         description="Clear a check-in that was recorded by mistake: the customer is shown as not arrived again.")
+def work_orders_undo_check_in(ctx: Ctx, args: IdArg) -> dict:
+    wo = ctx.get(WorkOrder, args.id, "Work order")
+    wo.checked_in_at = None
     ctx.tx.flush()
     return work_order_summary(ctx, wo)
 

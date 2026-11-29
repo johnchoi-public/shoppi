@@ -985,3 +985,155 @@ def test_deleting_a_customer_removes_their_vehicles_work_orders_and_calls(shop, 
     history = shop.q("history.list", {"entity_type": "customers", "entity_id": cid})
     assert history[0]["op"] == "delete" and history[0]["actor_name"] == "Olive Owner"
     assert shop.q("history.list", {"entity_type": "vehicles", "entity_id": vid})[0]["op"] == "delete"
+
+
+# ---- Customer check-in (the Today page) -------------------------------------------
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Choose what handlers see as "now": clock(MON.replace(hour=9)) stands at 9am that Monday."""
+    from datetime import timezone
+
+    from shoppi.core.commands import Ctx
+
+    at = {}
+    monkeypatch.setattr(Ctx, "now", lambda self: at["now"])
+
+    def stand_at(when):
+        at["now"] = when.astimezone(timezone.utc)
+
+    return stand_at
+
+
+def book(shop, services, earliest, **vehicle):
+    """Open a work order for a new customer and book the first time on offer. Returns (work order, the slot)."""
+    wo = shop.work_order(services, **vehicle)
+    slot = shop.q("schedule.find_slots", {"work_order_id": wo["id"], "earliest": iso(earliest), "days": 3})["candidates"][0]
+    shop.run("schedule.book", {"work_order_id": wo["id"], "steps": [{k: s[k] for k in ("line_id", "step_id", "employee_id", "bay_id", "start", "end")} for s in slot["steps"]]})
+    return wo, slot
+
+
+def arrivals(shop, actor=None) -> dict:
+    """Today's check-in list as {work order id: row}, in the order it is shown."""
+    return {a["id"]: a for a in shop.q("work_orders.arrivals", actor=actor)}
+
+
+def test_check_in_box_lists_todays_arrivals_and_times_the_wait(shop, other_shop, clock):
+    clock(MON.replace(hour=7))
+    gus = shop.employee("Gus General", [])
+    shop.shifts(gus, MON)
+    first, first_slot = book(shop, ["Oil & filter change"], MON)
+    second, second_slot = book(shop, ["Oil & filter change"], MON)
+    tomorrow, _ = book(shop, ["Oil & filter change"], MON + timedelta(days=1))
+    shop.work_order(["Oil & filter change"])  # not on the schedule: nobody is expected for it
+
+    listed = arrivals(shop)
+    assert list(listed) == [first["id"], second["id"]]  # today only, earliest first
+    row = listed[first["id"]]
+    assert (row["number"], row["customer_name"], row["vehicle_title"]) == (first["number"], first["customer_name"], first["vehicle_title"])
+    assert [a["expected_at"] for a in listed.values()] == [first_slot["start"], second_slot["start"]]
+    assert all(a["checked_in_at"] is None and a["waiting_seconds"] is None for a in listed.values())
+
+    clock(MON.replace(hour=8, minute=50))
+    arrived_at = iso(MON.replace(hour=8, minute=50))
+    assert shop.run("work_orders.check_in", {"id": first["id"]})["checked_in_at"] == arrived_at
+    clock(MON.replace(hour=9, minute=10))
+    listed = arrivals(shop)
+    assert (listed[first["id"]]["checked_in_at"], listed[first["id"]]["waiting_seconds"]) == (arrived_at, 20 * 60)
+    assert listed[second["id"]]["waiting_seconds"] is None  # each customer has their own timer
+    # Pressing it again doesn't restart the wait.
+    assert shop.run("work_orders.check_in", {"id": first["id"]})["checked_in_at"] == arrived_at
+    # Who checked the customer in is in the work order's history.
+    change = shop.q("history.list", {"entity_type": "work_orders", "entity_id": first["id"]})[0]
+    assert (change["command"], change["changed_fields"], change["actor_name"]) == ("work_orders.check_in", ["checked_in_at"], "Olive Owner")
+
+    # A wrong press can be taken back.
+    shop.run("work_orders.undo_check_in", {"id": first["id"]})
+    row = arrivals(shop)[first["id"]]
+    assert row["checked_in_at"] is None and row["waiting_seconds"] is None
+
+    assert arrivals(other_shop) == {}
+    clock(MON.replace(hour=7) + timedelta(days=1))
+    assert list(arrivals(shop)) == [tomorrow["id"]]
+
+
+def test_finished_work_leaves_the_list_and_a_check_in_counts_for_its_day_only(shop, clock):
+    clock(MON.replace(hour=7))
+    gus = shop.employee("Gus General", [])
+    shop.shifts(gus, MON)
+    worked, _ = book(shop, ["Oil & filter change"], MON)
+    signed_off, _ = book(shop, ["Oil & filter change"], MON)
+    moved, _ = book(shop, ["Oil & filter change"], MON)
+    dropped, _ = book(shop, ["Oil & filter change"], MON)
+
+    clock(MON.replace(hour=8, minute=10))
+    for wo in (worked, signed_off, moved):
+        shop.run("work_orders.check_in", {"id": wo["id"]})
+    clock(MON.replace(hour=9))
+    assert [a["waiting_seconds"] for a in arrivals(shop).values()] == [50 * 60, 50 * 60, 50 * 60, None]
+    # Completed after the job was worked through, or signed off in one go: either way the wait is over.
+    job = shop.q("work_orders.get", {"id": worked["id"]})["jobs"][0]["id"]
+    for action in ("start", "finish"):
+        shop.run("jobs.progress", {"id": job, "action": action})
+    assert arrivals(shop)[worked["id"]]["status"] == "in_progress"  # still here until the work order is closed
+    for wo in (worked, signed_off):
+        shop.run("work_orders.set_status", {"id": wo["id"], "status": "completed"})
+    shop.run("work_orders.set_status", {"id": dropped["id"], "status": "cancelled"})  # and this one isn't coming
+    assert list(arrivals(shop)) == [moved["id"]]
+    for wo in (worked, dropped):
+        with pytest.raises(Conflict):
+            execute(shop.owner, "work_orders.check_in", {"id": wo["id"]})
+
+    # The shop can't get to it today after all, and books it for tomorrow instead.
+    tue = MON + timedelta(days=1)
+    slot = shop.q("schedule.find_slots", {"work_order_id": moved["id"], "earliest": iso(tue), "days": 3})["candidates"][0]
+    shop.run("schedule.book", {"work_order_id": moved["id"], "steps": [{k: s[k] for k in ("line_id", "step_id", "employee_id", "bay_id", "start", "end")} for s in slot["steps"]]})
+    assert moved["id"] not in arrivals(shop)
+    clock(tue.replace(hour=8))
+    row = arrivals(shop)[moved["id"]]  # tomorrow they haven't arrived yet, whatever happened the day before
+    assert row["checked_in_at"] is None and row["waiting_seconds"] is None
+    assert shop.run("work_orders.check_in", {"id": moved["id"]})["checked_in_at"] == iso(tue.replace(hour=8))
+    assert arrivals(shop)[moved["id"]]["waiting_seconds"] == 0
+
+
+def test_a_vehicle_already_in_the_shop_is_not_an_arrival(shop, clock):
+    clock(MON.replace(hour=7))
+    tue = MON + timedelta(days=1)
+    erin = shop.employee("Erin Engine", ["ASE-A1", "ASE-A4"])
+    shop.shifts(erin, MON)
+    # An engine rebuild takes more than a day, and the vehicle stays in its bay throughout.
+    rebuild, slot = book(shop, ["Engine rebuild"], MON)
+    assert slot["start"][:10] == iso(MON)[:10] and slot["end"][:10] > iso(MON)[:10]
+    # Two services on two days in two different bays: nothing says the vehicle stays overnight.
+    visits = shop.work_order(["Oil & filter change", "Wheel alignment"])
+    lines = {line["description"]: line["id"] for line in shop.q("work_orders.get", {"id": visits["id"]})["lines"]}
+    plan = shop.q("schedule.find_slots", {"work_order_id": visits["id"], "earliest": iso(MON), "days": 3})["candidates"][0]["steps"]
+    steps = {s["line_id"]: {k: s[k] for k in ("line_id", "step_id", "employee_id")} for s in plan}
+    shop.run("schedule.book", {"work_order_id": visits["id"], "steps": [
+        {**steps[lines["Oil & filter change"]], "bay_id": shop.ids["bays"]["Bay 2"], "start": iso(MON.replace(hour=16)), "end": iso(MON.replace(hour=16, minute=30))},
+        {**steps[lines["Wheel alignment"]], "bay_id": shop.ids["bays"]["Alignment bay"], "start": iso(tue.replace(hour=16)), "end": iso(tue.replace(hour=17))},
+    ]})
+
+    assert set(arrivals(shop)) == {rebuild["id"], visits["id"]}
+    shop.run("work_orders.check_in", {"id": visits["id"]})
+    clock(tue.replace(hour=7))
+    listed = arrivals(shop)
+    assert list(listed) == [visits["id"]]  # the rebuild continues today, but its customer isn't due in
+    assert listed[visits["id"]]["checked_in_at"] is None  # back for the second visit: not checked in yet
+
+
+def test_check_in_follows_the_work_order_permissions(shop, clock):
+    clock(MON.replace(hour=7))
+    gus = shop.employee("Gus General", [])
+    shop.shifts(gus, MON)
+    wo, _ = book(shop, ["Oil & filter change"], MON)
+    clock(MON.replace(hour=8))
+    mechanic = shop.member("mechanic")
+    assert list(arrivals(shop, actor=mechanic)) == [wo["id"]]  # everyone who sees work orders sees who is due in
+    assert execute(mechanic, "work_orders.check_in", {"id": wo["id"]})["status"] == "pending"  # a request, like any other edit
+    assert arrivals(shop)[wo["id"]]["checked_in_at"] is None
+    shop.run("access.grant", {"user_id": str(mechanic.user_id), "vertical": "work_orders"})
+    assert execute(mechanic, "work_orders.check_in", {"id": wo["id"]})["status"] == "applied"
+    assert arrivals(shop)[wo["id"]]["waiting_seconds"] == 0
+    assert shop.run("work_orders.undo_check_in", {"id": wo["id"]}, actor=shop.member("advisor"))["checked_in_at"] is None

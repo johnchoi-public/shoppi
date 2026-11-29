@@ -388,6 +388,9 @@ class WorkOrder(TenantMixin, Base):
     promised_at: Mapped[datetime | None] = mapped_column(TZ)
     preferred_employee_id: Mapped[UUID | None] = ref("employees", nullable=True, ondelete=None)
     mileage_in: Mapped[int | None] = mapped_column(Integer)
+    # When the front desk recorded that the customer had arrived (the Today page's
+    # check-in box). It counts for the day it was made: see domain/work_orders.py.
+    checked_in_at: Mapped[datetime | None] = mapped_column(TZ)
 
 
 class WorkOrderLine(TenantMixin, Base):
