@@ -1,13 +1,14 @@
-"""Security behaviour, one section per concern: request limits, the account
-lifecycle, sign-in throttling, closed sign-up, scheduling overrides, who sees the
-history, what deletion really deletes, owners, and response headers."""
+"""Security behaviour, one section per concern: request limits, repeating events,
+the account lifecycle, sign-in throttling, closed sign-up, scheduling overrides, who
+sees the history, what deletion really deletes, owners, and response headers."""
 
 import base64
 import hashlib
 import json
 import os
 import re
-from datetime import datetime, timedelta, timezone
+import threading
+from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -196,6 +197,57 @@ def test_someone_without_access_is_refused_before_their_upload_is_parsed(monkeyp
     monkeypatch.setattr(transcripts, "parse_plain_text", never)
     r = mechanic.post("/api/calls/upload", data={"text": "Shop: Hello.\nCustomer: My truck won't start."})
     assert r.status_code == 403
+
+
+# ---- Repeating events (working out the dates always finishes) ---------------------------
+
+
+def finishes(fn, *args, within: float = 30):
+    """Call fn(*args) on another thread and hand back what it returns or raises. A call
+    that never comes back fails the test; made directly, it would hang the whole run."""
+    outcome = {}
+
+    def call():
+        try:
+            outcome["value"] = fn(*args)
+        except BaseException as e:
+            outcome["error"] = e
+
+    worker = threading.Thread(target=call, daemon=True)
+    worker.start()
+    worker.join(within)
+    assert not worker.is_alive(), f"{getattr(fn, '__name__', fn)} was still running after {within}s"
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
+
+
+def test_the_dates_of_a_repeating_event_stop_at_repeat_until():
+    from shoppi.domain.schedule import MAX_REPEATS, _repeat_dates
+
+    thirty_first = [1, 3, 5, 7, 8, 10, 12]  # a monthly repeat on the 31st skips the months without one
+    assert [d.month for d in finishes(_repeat_dates, date(2027, 1, 31), "monthly", date(2027, 12, 31))] == thirty_first
+    # The same in the last year a date can hold. The months after it can't be made into
+    # dates either, which used to count as "skip this month": the loop never ended.
+    assert [d.month for d in finishes(_repeat_dates, date(9999, 1, 31), "monthly", date(9999, 12, 31))] == thirty_first
+    assert finishes(_repeat_dates, date(9999, 12, 30), "daily", date(9999, 12, 31)) == [date(9999, 12, 30), date(9999, 12, 31)]
+    assert finishes(_repeat_dates, date(9999, 12, 20), "weekly", date(9999, 12, 31)) == [date(9999, 12, 20), date(9999, 12, 27)]
+    # However far away repeat_until is, a series has a most it can be.
+    for repeat in ("daily", "weekly", "monthly"):
+        assert len(finishes(_repeat_dates, date(2027, 1, 31), repeat, date(9999, 12, 31))) == MAX_REPEATS
+    # Ending before it starts leaves nothing to create.
+    assert finishes(_repeat_dates, date(2027, 6, 15), "monthly", date(2027, 6, 14)) == []
+
+
+def test_no_member_can_tie_up_the_server_with_a_repeating_event(shop):
+    """It takes no edit rights to reach the command: proposing a change runs it in full, as a dry run."""
+    event = {"title": "x", "start": "9999-01-31T10:00:00", "end": "9999-01-31T11:00:00", "repeat": "monthly", "repeat_until": "9999-12-31"}
+    proposal = finishes(execute, shop.member("mechanic"), "events.create", event)
+    assert proposal["status"] == "pending"
+    assert len(proposal["change_request"]["preview"]) + proposal["change_request"]["preview_hidden"] == 7
+    assert finishes(execute, shop.owner, "events.create", event)["result"]["created"] == 7
+    with pytest.raises(Invalid, match="on or after"):
+        execute(shop.owner, "events.create", {**event, "repeat_until": "9998-12-31"})
 
 
 # ---- Account lifecycle ---------------------------------------------------------------
