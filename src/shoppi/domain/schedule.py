@@ -9,6 +9,7 @@ drag-and-drop can't put a job with an unqualified mechanic or in a closed bay.
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
+from itertools import islice
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -586,12 +587,33 @@ class EventDelete(BaseModel):
     whole_series: bool = Field(default=False, description="Also delete later events of the same repeating series.")
 
 
+MAX_REPEATS = 400  # the most events one repeating series creates
+
+
 def _add_months(d: date, n: int) -> date | None:
     y, m = divmod(d.month - 1 + n, 12)
     try:
         return d.replace(year=d.year + y, month=m + 1)
     except ValueError:  # e.g. the 31st in a 30-day month: skip that month
         return None
+
+
+def _repeat_dates(first: date, repeat: str, until: date) -> list[date]:
+    """The dates of a repeating event: `first`, then every day, week or month up to and
+    including `until`, at most MAX_REPEATS of them. A monthly repeat skips the months
+    that don't have that day (the 31st in a 30-day month).
+
+    Each kind of repeat walks a range that ends at `until`, so this finishes whatever
+    the dates are. Counting up until enough dates had been kept did not: on the 31st,
+    with `until` in the last year a date can hold, every month after it was skipped as
+    "no such day", for ever."""
+    if repeat == "monthly":
+        months = (until.year - first.year) * 12 + until.month - first.month
+        candidates = (_add_months(first, n) for n in range(months + 1))
+    else:
+        step = 1 if repeat == "daily" else 7
+        candidates = (first + timedelta(days=n) for n in range(0, (until - first).days + 1, step))
+    return list(islice((d for d in candidates if d is not None and d <= until), MAX_REPEATS))
 
 
 @command("events.create", vertical="schedule", description="Create a calendar event (meeting, reminder, closure, vendor visit), optionally repeating.")
@@ -608,20 +630,9 @@ def events_create(ctx: Ctx, args: EventIn) -> dict:
         if not args.repeat_until:
             raise Invalid("repeat_until is required for a repeating event.")
         series_id = uuid4()
-        starts, i = [], 0
-        while len(starts) < 400:
-            if args.repeat == "daily":
-                d = args.start.date() + timedelta(days=i)
-            elif args.repeat == "weekly":
-                d = args.start.date() + timedelta(weeks=i)
-            else:
-                d = _add_months(args.start.date(), i)
-            i += 1
-            if d is None:
-                continue
-            if d > args.repeat_until:
-                break
-            starts.append(datetime.combine(d, args.start.time()))
+        starts = [datetime.combine(d, args.start.time()) for d in _repeat_dates(args.start.date(), args.repeat, args.repeat_until)]
+        if not starts:
+            raise Invalid("repeat_until must be on or after the event's start date.")
     length = args.end - args.start
     rows = []
     for s in starts:
