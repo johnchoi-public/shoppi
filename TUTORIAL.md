@@ -85,7 +85,8 @@ The start page. Four counters (jobs today, bays in use, intake waiting for revie
 
 **Customer check-in** lists the customers due in today, earliest first: every open work order with a job starting today, unless its vehicle is already in the shop from an earlier day.
 
-- Press **Checked In** when the customer arrives. From then on their row shows how long they have been waiting, counting up. **Undo** takes back a wrong press.
+- Press **Check In** when the customer arrives. From then on their row shows how long they have been waiting, counting up. **Undo** takes back a wrong press.
+- The timer's colour compares the wait with the **expected service time**: how long all the services on the work order take together, going by the service catalog (every step of each service; a line that isn't in the catalog counts as one hour, and a declined line doesn't count). **Green** is less than 80% of that time, **yellow** is 80% up to 100%, and **red** means the expected time has passed. Hover over the timer to see the expected time.
 - Click the customer's name to open their work order.
 - A customer leaves the list when their work order is completed or cancelled.
 - Owners and advisors (and anyone with edit access to work orders) can check customers in; everyone else who can see work orders sees the list and the waiting times. Who pressed the button is in the work order's **History**.

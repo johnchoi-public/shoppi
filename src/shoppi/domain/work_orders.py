@@ -12,11 +12,11 @@ from sqlalchemy import func, or_, select
 from shoppi.core.commands import Conflict, Ctx, IdArg, Invalid, command, patch, query
 from shoppi.core.timeutil import to_local
 from shoppi.db.models import (
-    Bay, Customer, Document, Employee, IntakeSubmission, JobAssignment, Part, PartReservation, ServiceType,
+    Bay, Customer, Document, Employee, IntakeSubmission, JobAssignment, Part, PartReservation, ServiceStep, ServiceType,
     StockMovement, Vehicle, WorkOrder, WorkOrderLine,
 )
 from shoppi.domain.customers import vehicle_title
-from shoppi.scheduling.service import ACTIVE, parts_status
+from shoppi.scheduling.service import ACTIVE, UNTIMED_LINE_MINUTES, parts_status
 
 OPEN_STATUSES = ("draft", "scheduled", "in_progress", "waiting_parts")
 Status = Literal["draft", "scheduled", "in_progress", "waiting_parts", "completed", "cancelled"]
@@ -262,9 +262,31 @@ def _checked_in_today(ctx: Ctx, wo: WorkOrder) -> bool:
     return wo.checked_in_at is not None and wo.checked_in_at >= _day_start(ctx)
 
 
+def expected_service_minutes(ctx: Ctx, work_order_ids: set[UUID]) -> dict[UUID, int]:
+    """How long all the services on each work order take together: every line the
+    customer has not declined, at its service's time in the catalog (the sum of its
+    steps, waits between them included), timed the way the scheduler times it.
+
+    Lines that are already done still count: this is the length of the whole visit, so
+    it must not shrink while the work is being carried out. A work order with nothing
+    to time is left out."""
+    lines = ctx.tx.execute(select(WorkOrderLine.work_order_id, WorkOrderLine.service_type_id).where(
+        WorkOrderLine.work_order_id.in_(work_order_ids), WorkOrderLine.status != "declined")).all()
+    catalog = dict(ctx.tx.execute(
+        select(ServiceStep.service_type_id, func.sum(ServiceStep.minutes))
+        .where(ServiceStep.service_type_id.in_({service_id for _, service_id in lines if service_id}))
+        .group_by(ServiceStep.service_type_id)).all())
+    out: dict[UUID, int] = {}
+    for work_order_id, service_id in lines:
+        out[work_order_id] = out.get(work_order_id, 0) + int(catalog.get(service_id) or UNTIMED_LINE_MINUTES)
+    return out
+
+
 @query("work_orders.arrivals", vertical="work_orders",
        description="Customers expected to arrive at the shop today: each open work order with a job starting today whose vehicle is not "
-                   "already in the shop, earliest first, with whether the customer has been checked in and how many seconds they have waited.")
+                   "already in the shop, earliest first, with whether the customer has been checked in, how many seconds they have waited, "
+                   "and how many seconds all the services on their work order are expected to take (the wait is on track below 80% of "
+                   "that, close to it from 80%, and over it from 100%).")
 def work_orders_arrivals(ctx: Ctx) -> list[dict]:
     now, start = ctx.now(), _day_start(ctx)
     end = datetime.combine(start.date() + timedelta(days=1), time.min, ctx.tz)
@@ -286,6 +308,7 @@ def work_orders_arrivals(ctx: Ctx) -> list[dict]:
                           .where(WorkOrder.status.in_(OPEN_STATUSES)).order_by(first.c.starts_at, WorkOrder.number)).all()
     customers = {c.id: c for c in ctx.tx.scalars(select(Customer).where(Customer.id.in_({w.customer_id for w, _ in rows})))}
     vehicles = {v.id: v for v in ctx.tx.scalars(select(Vehicle).where(Vehicle.id.in_({w.vehicle_id for w, _ in rows})))}
+    service_minutes = expected_service_minutes(ctx, {w.id for w, _ in rows})
     out = []
     for wo, expected in rows:
         customer, vehicle = customers.get(wo.customer_id), vehicles.get(wo.vehicle_id)
@@ -299,6 +322,9 @@ def work_orders_arrivals(ctx: Ctx) -> list[dict]:
             # Worked out here, from instants, so the screen only has to count on from it:
             # no browser clock or daylight-saving change can skew the wait.
             "waiting_seconds": int((now - wo.checked_in_at).total_seconds()) if arrived else None,
+            # What the wait is measured against: the screen colours the timer by how
+            # much of this has gone by. None = no services to time the visit by.
+            "expected_service_seconds": service_minutes[wo.id] * 60 if wo.id in service_minutes else None,
         })
     return out
 

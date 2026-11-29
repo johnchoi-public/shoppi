@@ -4,7 +4,7 @@
 import { useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useCan, useMe, useNow, useQ, useRun } from "../store";
-import { addDays, addMinutes, cx, fmtDay, fmtRange, fmtTime, fromInput, iso, isoDate, minutesOfDay, parse, sameDay, startOfDay, startOfMonth, startOfWeek, toInput, WEEKDAYS } from "../lib";
+import { addDays, addMinutes, cx, fmtDay, fmtRange, fmtTime, fromInput, iso, isoDate, minutesOfDay, parse, sameDay, startOfDay, startOfMonth, startOfWeek, toInput } from "../lib";
 import { AccessBanner, EntityHistory, useScheduleCommand } from "../parts/shared";
 import { Badge, Button, Checkbox, Drawer, Field, Input, Loading, Modal, PageHeader, Select, StatusBadge, Textarea, useForm } from "../ui";
 
@@ -312,7 +312,7 @@ function layout(items: any[], dayStart: Date, dayEnd: Date) {
 function MonthGrid({ start, cursor, now, items, onDay, onItem }: { start: Date; cursor: Date; now: Date; items: any[]; onDay: (d: Date) => void; onItem: (i: any) => void }) {
   return (
     <div className="grid h-full min-h-[560px] grid-cols-7 grid-rows-[auto_repeat(6,minmax(0,1fr))]">
-      {WEEKDAYS.map((d) => <div key={d} className="border-b border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-semibold uppercase text-slate-500">{d}</div>)}
+      {Array.from({ length: 7 }, (_, i) => fmtDay(addDays(start, i), { weekday: "short" })).map((d) => <div key={d} className="border-b border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-semibold uppercase text-slate-500">{d}</div>)}
       {Array.from({ length: 42 }, (_, i) => {
         const day = addDays(start, i), next = addDays(day, 1);
         const mine = items.filter((it) => parse(it.start) < next && parse(it.end) > day && it.kind !== "shift" && it.kind !== "hold");

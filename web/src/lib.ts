@@ -29,9 +29,10 @@ export function shopNow(tz: string): Date {
 export const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, d.getHours(), d.getMinutes());
 export const addMinutes = (d: Date, n: number) => new Date(d.getTime() + n * 60000);
 export const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+/** Weeks run Sunday to Saturday on the calendar and the team roster. */
 export function startOfWeek(d: Date) {
   const s = startOfDay(d);
-  return addDays(s, -((s.getDay() + 6) % 7)); // Monday
+  return addDays(s, -s.getDay()); // Sunday
 }
 export const startOfMonth = (d: Date) => new Date(d.getFullYear(), d.getMonth(), 1);
 export const sameDay = (a: Date, b: Date) => isoDate(a) === isoDate(b);
@@ -74,7 +75,10 @@ export const GVWR_CLASSES = [
   [8, "Class 8 · over 33,000 lb (tractors)"],
 ] as const;
 export const POWERTRAINS = [["gas", "Gasoline"], ["diesel", "Diesel"], ["hybrid", "Hybrid"], ["ev", "Electric"]] as const;
+/** Indexed like Python's date.weekday() (0 = Monday), which is how the server stores weekdays: never reorder it. */
 export const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+/** WEEKDAYS indexes in Sunday-first display order. */
+export const WEEKDAYS_SUNDAY_FIRST = [6, 0, 1, 2, 3, 4, 5];
 
 /** The most services a shop can put on the intake screen (the server enforces it: INTAKE_SCREEN_MAX in db/models.py). */
 export const INTAKE_SCREEN_MAX = 12;

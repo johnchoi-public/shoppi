@@ -1137,3 +1137,46 @@ def test_check_in_follows_the_work_order_permissions(shop, clock):
     assert execute(mechanic, "work_orders.check_in", {"id": wo["id"]})["status"] == "applied"
     assert arrivals(shop)[wo["id"]]["waiting_seconds"] == 0
     assert shop.run("work_orders.undo_check_in", {"id": wo["id"]}, actor=shop.member("advisor"))["checked_in_at"] is None
+
+
+def test_arrivals_carry_the_expected_service_time_the_wait_is_measured_against(shop, clock):
+    clock(MON.replace(hour=7))
+    erin = shop.employee("Erin Engine", ["ASE-A1", "ASE-A4"])
+    shop.shifts(erin, MON)
+    rebuild, _ = book(shop, ["Engine rebuild"], MON)  # three steps: 240 + 480 (nobody working on it) + 300 minutes
+    quick, _ = book(shop, ["Oil & filter change"], MON)  # 30 minutes
+    both, _ = book(shop, ["Oil & filter change", "Wheel alignment"], MON)  # 30 + 60
+    # A line that isn't in the catalog has no time of its own: it counts as the hour the scheduler books for it.
+    custom = shop.work_order(["Oil & filter change"])
+    shop.run("work_orders.add_line", {"work_order_id": custom["id"], "description": "Fit the customer's roof rack"})
+    slot = shop.q("schedule.find_slots", {"work_order_id": custom["id"], "earliest": iso(MON), "days": 3})["candidates"][0]
+    shop.run("schedule.book", {"work_order_id": custom["id"], "steps": [{k: s[k] for k in ("line_id", "step_id", "employee_id", "bay_id", "start", "end")} for s in slot["steps"]]})
+
+    def expected_minutes():
+        return {i: a["expected_service_seconds"] and a["expected_service_seconds"] / 60 for i, a in arrivals(shop).items()}
+
+    assert expected_minutes() == {rebuild["id"]: 1020, quick["id"]: 30, both["id"]: 90, custom["id"]: 90}
+
+    # It is the length of the whole visit, known before the customer arrives and the same
+    # once they are waiting and once the work is done: only the wait moves against it.
+    clock(MON.replace(hour=8, minute=30))
+    shop.run("work_orders.check_in", {"id": quick["id"]})
+    clock(MON.replace(hour=9))
+    job = shop.q("work_orders.get", {"id": quick["id"]})["jobs"][0]["id"]
+    for action in ("start", "finish"):
+        shop.run("jobs.progress", {"id": job, "action": action})
+    assert shop.q("work_orders.get", {"id": quick["id"]})["lines"][0]["status"] == "done"
+    row = arrivals(shop)[quick["id"]]
+    assert (row["waiting_seconds"], row["expected_service_seconds"]) == (30 * 60, 30 * 60)
+
+    # A service the customer turned down isn't going to be done, so it adds no time...
+    def decline(description):
+        with tenant_tx(shop.owner, command="test.decline") as tx:
+            tx.execute(text("UPDATE work_order_lines SET status = 'declined' WHERE work_order_id = :wo AND description = :d"),
+                       {"wo": both["id"], "d": description})
+
+    decline("Wheel alignment")
+    assert expected_minutes()[both["id"]] == 30
+    # ...and with every service turned down there is nothing to measure the wait against.
+    decline("Oil & filter change")
+    assert expected_minutes()[both["id"]] is None

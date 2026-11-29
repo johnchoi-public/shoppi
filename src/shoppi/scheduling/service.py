@@ -121,6 +121,11 @@ def vehicle_spec(v: Vehicle | None) -> VehicleSpec:
     return VehicleSpec(v.gvwr_class or 1, v.weight_lb, float(v.length_ft) if v.length_ft is not None else None, v.powertrain or "gas")
 
 
+# A line with no catalog steps to time it by (a custom line, or a service left without
+# steps) is taken to be an hour's work.
+UNTIMED_LINE_MINUTES = 60
+
+
 def step_reqs(tx: Session, work_order: WorkOrder, vehicle: VehicleSpec) -> list[StepReq]:
     """The work order's open lines, expanded into scheduling steps with the
     certification requirements that apply to this particular vehicle."""
@@ -132,7 +137,7 @@ def step_reqs(tx: Session, work_order: WorkOrder, vehicle: VehicleSpec) -> list[
         if line.service_type_id:
             steps = tx.scalars(select(ServiceStep).where(ServiceStep.service_type_id == line.service_type_id).order_by(ServiceStep.seq)).all()
         if not steps:
-            reqs.append(StepReq(label=line.description, minutes=60, line_id=line.id))
+            reqs.append(StepReq(label=line.description, minutes=UNTIMED_LINE_MINUTES, line_id=line.id))
             continue
         for s in steps:
             groups: dict[int, set[UUID]] = {}
@@ -270,4 +275,4 @@ def service_minutes(tx: Session, service_type_id: UUID) -> int:
 
 
 __all__ = ["ACTIVE", "load_snapshot", "build_request", "parts_status", "step_reqs", "vehicle_spec", "derive_holds",
-           "names", "candidate_out", "result_out", "open_intervals", "service_minutes", "ServiceType"]
+           "names", "candidate_out", "result_out", "open_intervals", "service_minutes", "ServiceType", "UNTIMED_LINE_MINUTES"]

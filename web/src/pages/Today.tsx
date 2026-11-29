@@ -2,8 +2,8 @@
 import { useEffect, useReducer, useState } from "react";
 import { Link } from "react-router-dom";
 import { useCan, useMe, useNow, useQ, useRun } from "../store";
-import { addDays, fmtDate, fmtDay, fmtTime, iso, pad, parse, startOfDay } from "../lib";
-import { Badge, Button, Card, Empty, Loading, PageHeader, StatusBadge } from "../ui";
+import { addDays, cx, fmtDate, fmtDay, fmtMinutes, fmtTime, iso, pad, parse, startOfDay } from "../lib";
+import { Badge, Button, Card, Empty, Loading, PageHeader, StatusBadge, TONES } from "../ui";
 
 export function TodayPage() {
   const me = useMe();
@@ -102,8 +102,9 @@ export function TodayPage() {
 }
 
 /**
- * The front desk's list of who is due in today. "Checked In" records that the
- * customer has arrived; from then on their row counts how long they have waited.
+ * The front desk's list of who is due in today. "Check In" records that the
+ * customer has arrived; from then on their row counts how long they have waited,
+ * coloured by how that compares with the time their services should take.
  */
 function CheckIn() {
   const can = useCan();
@@ -133,10 +134,10 @@ function CheckIn() {
               </span>
               {a.waiting_seconds != null ? (
                 <span className="flex shrink-0 items-center gap-1">
-                  <span className="text-slate-600" title={`Checked in at ${fmtTime(a.checked_in_at)}`}>Waiting <WaitTimer seconds={a.waiting_seconds} asOf={arrivals.dataUpdatedAt} /></span>
+                  <span className="text-slate-600" title={`Checked in at ${fmtTime(a.checked_in_at)}${a.expected_service_seconds ? ` · expected service time ${fmtMinutes(Math.round(a.expected_service_seconds / 60))}` : ""}`}>Waiting <WaitTimer seconds={a.waiting_seconds} asOf={arrivals.dataUpdatedAt} expected={a.expected_service_seconds} /></span>
                   {canCheckIn && <Button size="sm" variant="ghost" busy={busy === a.id} onClick={() => act(a.id, "work_orders.undo_check_in", `${a.customer_name}'s check-in was undone.`)}>Undo</Button>}
                 </span>
-              ) : canCheckIn ? <Button size="sm" variant="primary" className="shrink-0" busy={busy === a.id} onClick={() => act(a.id, "work_orders.check_in", `${a.customer_name} is checked in.`)}>Checked In</Button>
+              ) : canCheckIn ? <Button size="sm" variant="primary" className="shrink-0" busy={busy === a.id} onClick={() => act(a.id, "work_orders.check_in", `${a.customer_name} is checked in.`)}>Check In</Button>
               : <span className="shrink-0 text-xs text-slate-400">Not checked in</span>}
             </li>
           ))}
@@ -147,11 +148,24 @@ function CheckIn() {
 }
 
 /**
+ * The colour of a wait, from how much of the expected service time (all the services
+ * on the work order, in seconds) has gone by: green below 80%, yellow from 80%, red
+ * once it is used up. Whole seconds, so the colour turns on the second the clock
+ * shows. With no expected time there is nothing to judge the wait by.
+ */
+function waitTone(waited: number, expected?: number | null) {
+  if (!expected || expected <= 0) return "slate";
+  if (waited >= expected) return "red";
+  return waited * 5 >= expected * 4 ? "amber" : "green";
+}
+
+/**
  * A running clock. The server said the wait was `seconds` long at the moment the
  * list was loaded (`asOf`, on this browser's clock), so all that is counted here is
  * the time since then: a device whose clock is wrong still shows the right wait.
+ * `expected` is what colours it: see waitTone.
  */
-function WaitTimer({ seconds, asOf }: { seconds: number; asOf: number }) {
+function WaitTimer({ seconds, asOf, expected }: { seconds: number; asOf: number; expected?: number | null }) {
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const waitedMs = () => Math.max(0, seconds * 1000 + (Date.now() - asOf));
   useEffect(() => {
@@ -163,7 +177,7 @@ function WaitTimer({ seconds, asOf }: { seconds: number; asOf: number }) {
   }, [seconds, asOf]);
   const total = Math.floor(waitedMs() / 1000);
   const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
-  return <span role="timer" className="font-medium tabular-nums text-slate-900">{h ? `${h}:${pad(m)}` : m}:{pad(s)}</span>;
+  return <span role="timer" className={cx("rounded px-1.5 py-0.5 font-medium tabular-nums", TONES[waitTone(total, expected)])}>{h ? `${h}:${pad(m)}` : m}:{pad(s)}</span>;
 }
 
 function Stat({ label, value, to, tone }: { label: string; value: any; to: string; tone?: "red" | "teal" }) {
