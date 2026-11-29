@@ -75,3 +75,6 @@ export const GVWR_CLASSES = [
 ] as const;
 export const POWERTRAINS = [["gas", "Gasoline"], ["diesel", "Diesel"], ["hybrid", "Hybrid"], ["ev", "Electric"]] as const;
 export const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/** The most services a shop can put on the intake screen (the server enforces it: INTAKE_SCREEN_MAX in db/models.py). */
+export const INTAKE_SCREEN_MAX = 12;

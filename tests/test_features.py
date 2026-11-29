@@ -11,7 +11,7 @@ from langchain_core.messages import AIMessage
 from sqlalchemy import text
 
 from shoppi.core.actor import Actor
-from shoppi.core.commands import Conflict, Forbidden, Invalid, decide_change_request, execute, run_query
+from shoppi.core.commands import Conflict, Forbidden, Invalid, NotFound, decide_change_request, execute, run_query
 from shoppi.db.session import identity_tx, tenant_tx
 from shoppi.knowledge.embeddings import set_embeddings
 from tests.conftest import TZ, next_weekday
@@ -641,6 +641,228 @@ def test_shop_without_a_diagnosis_service_gets_one_on_first_use_and_can_change_i
     # Editing it later without mentioning the flag leaves the flag alone.
     bare.run("services.save", {"id": custom["id"], "name": "Full inspection & diagnosis", "price": 159, "steps": [{"name": "Inspect", "minutes": 90}]})
     assert next(s for s in bare.q("services.list") if s["id"] == custom["id"])["is_diagnosis"] is True
+
+
+# ---- Choosing what the intake screen offers ---------------------------------------
+
+STARTER_SCREEN = ["Diagnosis", "Oil & filter change", "Tire rotation & balance", "Brake service", "Wheel alignment", "A/C service & recharge",
+                  "Check-engine diagnosis", "High-voltage battery service", "State inspection", "DOT annual inspection",
+                  "Diesel preventive maintenance", "Engine rebuild"]
+ONE_STEP = [{"name": "Do it", "minutes": 30}]
+
+
+def screen(shop) -> list[str]:
+    """The services on the intake screen, in order, read the way the wizard reads them."""
+    shown = sorted((s for s in shop.q("services.list") if s["intake_position"] is not None), key=lambda s: s["intake_position"])
+    assert [s["intake_position"] for s in shown] == list(range(1, len(shown) + 1)), "positions run 1..n with no gaps"
+    assert all(s["active"] for s in shown), "a hidden service is never on the screen"
+    return [s["name"] for s in shown]
+
+
+def set_screen(shop, *names: str, actor=None) -> dict:
+    return shop.run("services.set_intake", {"service_ids": [shop.ids["services"][n] for n in names]}, actor=actor)
+
+
+def test_new_shop_intake_screen_is_diagnosis_then_the_starter_catalog(shop):
+    assert screen(shop) == STARTER_SCREEN and len(STARTER_SCREEN) == 12
+
+
+def test_shop_chooses_and_orders_what_the_intake_screen_offers(shop):
+    result = set_screen(shop, "Brake service", "Diagnosis", "Oil & filter change")
+    assert [(s["name"], s["intake_position"]) for s in result["services"]] == [("Brake service", 1), ("Diagnosis", 2), ("Oil & filter change", 3)]
+    assert result["max"] == 12
+    assert screen(shop) == ["Brake service", "Diagnosis", "Oil & filter change"]
+    # Being left off the screen doesn't take anything out of the catalog.
+    catalog = shop.q("services.list")
+    assert len(catalog) == 12 and all(s["active"] for s in catalog)
+
+    set_screen(shop, "Oil & filter change", "Brake service", "Diagnosis")  # reorder
+    assert screen(shop) == ["Oil & filter change", "Brake service", "Diagnosis"]
+    set_screen(shop, "Engine rebuild", "Oil & filter change")  # swap one in, drop two
+    assert screen(shop) == ["Engine rebuild", "Oil & filter change"]
+    set_screen(shop, "Engine rebuild", "Oil & filter change")  # saying the same thing again changes nothing
+    assert screen(shop) == ["Engine rebuild", "Oil & filter change"]
+    set_screen(shop)  # an empty screen is allowed
+    assert screen(shop) == []
+
+    # The history shows the change like any other.
+    row = shop.q("history.list", {"entity_type": "service_types", "entity_id": shop.ids["services"]["Engine rebuild"]})[0]
+    assert row["command"] == "services.set_intake" and row["changed_fields"] == ["intake_position"]
+    assert (row["before"]["intake_position"], row["after"]["intake_position"]) == (1, None)
+
+
+def test_intake_screen_holds_at_most_twelve(shop):
+    ids = shop.ids["services"]
+    extra = shop.run("services.save", {"name": "Wiper blades", "steps": ONE_STEP})
+    assert extra["intake_position"] is None  # a new service is only put on the screen when asked
+    with pytest.raises(Invalid, match="at most 12"):
+        shop.run("services.set_intake", {"service_ids": [*ids.values(), extra["id"]]})
+    # Asking for a 13th while saving a service is refused, and nothing of that save is kept.
+    with pytest.raises(Invalid, match="already shows 12"):
+        shop.run("services.save", {"id": extra["id"], "name": "Wiper blades (renamed)", "show_in_intake": True, "steps": ONE_STEP})
+    with pytest.raises(Invalid, match="already shows 12"):
+        shop.run("services.save", {"name": "Cabin filter", "show_in_intake": True, "steps": ONE_STEP})
+    assert {s["name"] for s in shop.q("services.list")} == {*STARTER_SCREEN, "Wiper blades"}
+    with pytest.raises(Invalid, match="only be on the intake screen once"):
+        shop.run("services.set_intake", {"service_ids": [ids["Brake service"], ids["Brake service"]]})
+    with pytest.raises(NotFound):
+        shop.run("services.set_intake", {"service_ids": [ids["Brake service"], "00000000-0000-0000-0000-000000000001"]})
+    assert screen(shop) == STARTER_SCREEN  # none of the refused changes left a mark
+
+    # Exactly twelve is fine, including a swap that needs a full screen to stay full.
+    shop.run("services.set_intake", {"service_ids": [extra["id"], *[ids[n] for n in STARTER_SCREEN[:-1]]]})
+    assert screen(shop) == ["Wiper blades", *STARTER_SCREEN[:-1]]
+
+
+def test_saving_a_service_can_put_it_on_or_take_it_off_the_intake_screen(shop):
+    ids = shop.ids["services"]
+    set_screen(shop, "Diagnosis", "Brake service", "Wheel alignment")
+    new = shop.run("services.save", {"name": "Wiper blades", "show_in_intake": True, "steps": ONE_STEP})
+    assert new["intake_position"] == 4  # goes after what is already there
+    assert screen(shop) == ["Diagnosis", "Brake service", "Wheel alignment", "Wiper blades"]
+
+    brake = {"id": ids["Brake service"], "name": "Brake service", "price": 320, "steps": [{"name": "Brake service", "minutes": 120}]}
+    assert shop.run("services.save", brake)["intake_position"] == 2  # not mentioned: left alone
+    assert shop.run("services.save", {**brake, "show_in_intake": True})["intake_position"] == 2  # already there: keeps its place
+    assert shop.run("services.save", {**brake, "show_in_intake": False})["intake_position"] is None
+    assert screen(shop) == ["Diagnosis", "Wheel alignment", "Wiper blades"]  # the rest move up
+    assert shop.run("services.save", {**brake, "show_in_intake": True})["intake_position"] == 4
+    assert screen(shop) == ["Diagnosis", "Wheel alignment", "Wiper blades", "Brake service"]
+
+
+def test_hiding_a_service_takes_it_off_the_intake_screen(shop):
+    ids = shop.ids["services"]
+    shop.run("services.archive", {"id": ids["Brake service"]})
+    assert screen(shop) == [n for n in STARTER_SCREEN if n != "Brake service"]
+    with pytest.raises(Invalid, match="Brake service is hidden"):
+        set_screen(shop, "Diagnosis", "Brake service")
+    brake = {"id": ids["Brake service"], "name": "Brake service", "active": False, "steps": [{"name": "Brake service", "minutes": 120}]}
+    with pytest.raises(Invalid, match="hidden service"):
+        shop.run("services.save", {**brake, "show_in_intake": True})
+    # Restoring it doesn't put it back by itself: the shop decides.
+    shop.run("services.archive", {"id": ids["Brake service"], "archived": False})
+    assert "Brake service" not in screen(shop)
+    set_screen(shop, "Brake service", "Diagnosis")
+    # Hiding through the edit form does the same as the Hide button.
+    shop.run("services.save", brake)
+    assert screen(shop) == ["Diagnosis"]
+
+
+def test_diagnosis_can_be_left_off_the_screen_and_is_still_the_fallback(shop):
+    ids = shop.ids["services"]
+    set_screen(shop, "Oil & filter change", "Brake service")
+    first = shop.run("intake.staff_create", {**NEW, "concern": "Won't start when cold"})
+    assert line_names(shop, first) == ["Diagnosis"]
+    assert screen(shop) == ["Oil & filter change", "Brake service"]  # using it doesn't put it back
+    # Anything in the catalog can still be chosen at intake, on the screen or not.
+    again = {"customer_id": first["customer_id"], "vehicle_id": first["vehicle_id"], "concern": "x"}
+    off_screen = shop.run("intake.staff_create", {**again, "service_type_ids": [ids["Engine rebuild"], ids["Diagnosis"], ids["Brake service"]]})
+    assert line_names(shop, off_screen) == ["Engine rebuild", "Diagnosis", "Brake service"]
+
+
+def test_first_use_diagnosis_starts_on_the_intake_screen_when_there_is_room():
+    from tests.conftest import ShopFixture
+
+    bare = ShopFixture(starter=False)
+    bare.run("services.save", {"name": "Wiper blades", "show_in_intake": True, "steps": ONE_STEP})
+    bare.run("intake.staff_create", {**NEW, "concern": "Noise"})
+    assert screen(bare) == ["Wiper blades", "Diagnosis"]
+
+    full = ShopFixture(starter=False)
+    for i in range(12):
+        full.run("services.save", {"name": f"Service {i:02}", "show_in_intake": True, "steps": ONE_STEP})
+    result = full.run("intake.staff_create", {**NEW, "concern": "Noise"})  # no room: still works, just not on the screen
+    assert line_names(full, result) == ["Diagnosis"]
+    assert screen(full) == [f"Service {i:02}" for i in range(12)]
+
+
+def test_intake_screen_follows_the_service_catalog_permissions(shop):
+    ids = shop.ids["services"]
+    wanted = {"service_ids": [ids["Diagnosis"], ids["Brake service"]]}
+    mechanic = shop.member("mechanic")
+    assert "Brake service" in [s["name"] for s in run_query(mechanic, "services.list") if s["intake_position"]]  # can see it
+    result = execute(mechanic, "services.set_intake", wanted)
+    assert result["status"] == "pending" and result["change_request"]["needs"] == "manager"
+    preview = result["change_request"]["preview"]
+    # Diagnosis stays first; Brake service moves up and the other ten come off.
+    assert len(preview) == 11 and all(p["entity_type"] == "service_types" and p["changed_fields"] == ["intake_position"] for p in preview)
+    assert screen(shop) == STARTER_SCREEN  # nothing changed yet
+    assert decide_change_request(shop.owner, result["change_request"]["id"], True)["status"] == "applied"
+    assert screen(shop) == ["Diagnosis", "Brake service"]
+
+    # An advisor, or a mechanic who was given the service catalog, changes it directly.
+    assert execute(shop.member("advisor"), "services.set_intake", {"service_ids": [ids["Brake service"]]})["status"] == "applied"
+    shop.run("access.grant", {"user_id": str(mechanic.user_id), "vertical": "services"})
+    assert execute(mechanic, "services.set_intake", wanted)["status"] == "applied"
+    assert screen(shop) == ["Diagnosis", "Brake service"]
+
+
+def test_intake_screen_is_per_shop(shop, other_shop):
+    with pytest.raises(NotFound):
+        shop.run("services.set_intake", {"service_ids": [other_shop.ids["services"]["Brake service"]]})
+    set_screen(shop, "Brake service")
+    assert screen(shop) == ["Brake service"] and screen(other_shop) == STARTER_SCREEN
+
+
+def test_database_refuses_a_thirteenth_or_duplicate_intake_position(shop):
+    """The limit doesn't rest on the command alone: two changes landing at once can't overfill the screen."""
+    from sqlalchemy.exc import IntegrityError
+
+    extra = shop.run("services.save", {"name": "Wiper blades", "steps": ONE_STEP})
+    for position, constraint in ((13, "ck_service_intake_position"), (0, "ck_service_intake_position"), (1, "uq_service_intake_position")):
+        with pytest.raises(IntegrityError, match=constraint):
+            with tenant_tx(shop.owner, command="test") as tx:
+                tx.execute(text("UPDATE service_types SET intake_position = :p WHERE id = :id"), {"p": position, "id": extra["id"]})
+    assert screen(shop) == STARTER_SCREEN
+
+
+def test_migration_gives_existing_shops_the_screen_they_already_had(shop):
+    """Before the intake screen was configurable it showed Diagnosis, then every active service by name."""
+    import importlib.util
+    from pathlib import Path
+
+    from sqlalchemy import create_engine
+
+    from tests.conftest import OWNER_URL, ShopFixture
+
+    path = next((Path(__file__).parent.parent / "src/shoppi/db/migrations/versions").glob("*_intake_screen_services.py"))
+    spec = importlib.util.spec_from_file_location("intake_screen_migration", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    # `shop`: 14 services, one of them hidden. `small`: a few services and no Diagnosis at all.
+    shop.run("services.save", {"name": "Zipper seal check", "steps": ONE_STEP})
+    shop.run("services.save", {"name": "Annual fleet check", "steps": ONE_STEP})
+    shop.run("services.archive", {"id": shop.ids["services"]["Brake service"]})
+    small = ShopFixture(starter=False)
+    for name in ("Tires", "alignment", "Brakes"):
+        small.run("services.save", {"name": name, "steps": ONE_STEP})
+
+    def shown_before(s) -> list[str]:
+        """What the wizard used to show: the Diagnosis box, then every active service as services.list orders them."""
+        catalog = s.q("services.list")
+        return [x["name"] for x in catalog if x["is_diagnosis"] and x["active"]] + [x["name"] for x in catalog if x["active"] and not x["is_diagnosis"]]
+
+    before, before_small = shown_before(shop), shown_before(small)
+    assert len(before) == 13 and len(before_small) == 3
+
+    owner = create_engine(OWNER_URL)
+    with owner.begin() as conn:
+        # The state the migration finds: the column was just added, so nothing has a position.
+        conn.execute(text("SELECT set_config('app.actor', 'system', true), set_config('app.source', 'test', true)"))
+        conn.execute(text("UPDATE service_types SET intake_position = NULL"))
+        placed = migration.backfill(conn)
+        assert conn.execute(text("SELECT current_setting('app.source', true)")).scalar() == "test"  # put back as it was
+    owner.dispose()
+
+    assert screen(shop) == before[:12]  # the first twelve, in the same order; the 13th stays in the catalog only
+    assert screen(shop)[0] == "Diagnosis" and "Zipper seal check" not in screen(shop) and "Brake service" not in screen(shop)
+    assert screen(small) == before_small
+    assert placed >= 15
+    # It is in the shop's history, marked as the migration's doing.
+    row = shop.q("history.list", {"entity_type": "service_types", "entity_id": shop.ids["services"]["Diagnosis"]})[0]
+    assert (row["actor_type"], row["source"], row["command"]) == ("system", "migration", "migrate.intake_screen")
+    assert row["after"]["intake_position"] == 1
 
 
 # ---- Deleting work orders and customers -------------------------------------------

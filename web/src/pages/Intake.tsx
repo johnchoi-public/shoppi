@@ -115,7 +115,7 @@ export function IntakeWizard() {
   const [vehicle, setVehicle] = useState<any>(EMPTY_VEHICLE);
   const [f, set, setAll] = useForm({ concern: "", notes: "", mileage_in: "", preferred_employee_id: "" });
   const [picked, setPicked] = useState<string[]>([]);
-  const [diagnosis, setDiagnosis] = useState(false);
+  const [extra, setExtra] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<any | null>(null);
@@ -147,15 +147,23 @@ export function IntakeWizard() {
   }, [existing.data?.id]);
   const customerReady = customer || (isNew && newCustomer.name.trim());
   const vehicleReady = vehicleId || vehicle.make || vehicle.model || vehicle.vin || vehicle.plate;
-  const concernReady = f.concern.trim() || picked.length || diagnosis;
-  // The shop's Diagnosis service, if it has been set up; it is offered either way.
-  const diagnosisService = (services.data ?? []).find((s) => s.is_diagnosis);
+  // Step 3 offers the services the shop chose for this screen, in the shop's order
+  // (Settings → Services). The rest of the catalog is one dropdown away, and a service
+  // added from it gets a checkbox of its own for this intake.
+  const catalog = (services.data ?? []).filter((s) => s.active);
+  const onScreen = catalog.filter((s) => s.intake_position != null).sort((a, b) => a.intake_position - b.intake_position);
+  const offScreen = catalog.filter((s) => s.intake_position == null);
+  const boxes = [...onScreen, ...offScreen.filter((s) => extra.includes(s.id) || picked.includes(s.id))];
+  const others = offScreen.filter((s) => !boxes.includes(s));
+  const chosen = boxes.filter((s) => picked.includes(s.id));
+  const concernReady = f.concern.trim() || chosen.length;
 
   async function createWorkOrder() {
     setBusy(true);
     setError("");
     const args: any = {
-      concern: f.concern || null, notes: f.notes || null, service_type_ids: picked, diagnosis,
+      // In the order shown. With nothing chosen, the server adds the shop's Diagnosis.
+      concern: f.concern || null, notes: f.notes || null, service_type_ids: chosen.map((s) => s.id),
       mileage_in: f.mileage_in ? Number(f.mileage_in) : null, preferred_employee_id: f.preferred_employee_id || null,
     };
     if (customer) args.customer_id = customer.id;
@@ -253,22 +261,29 @@ export function IntakeWizard() {
               </Field>
               <div>
                 <span className="label">Services</span>
-                <label className={cx("mb-2 flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2", diagnosis ? "border-brand-500 bg-brand-50" : "border-slate-200 bg-white")}>
-                  <input type="checkbox" className="mt-0.5 accent-teal-700" checked={diagnosis} onChange={(e) => setDiagnosis(e.target.checked)} />
-                  <span className="text-sm">
-                    <span className="font-medium">{diagnosisService?.name ?? "Diagnosis"}</span>
-                    <span className="ml-2 text-slate-500">Find the cause of the concern before quoting a repair</span>
-                    <span className="block text-xs text-slate-500">{fmtMinutes(diagnosisService?.minutes ?? 60)} · {fmtMoney(diagnosisService?.price)}</span>
-                  </span>
-                </label>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {(services.data ?? []).filter((s) => s.active && !s.is_diagnosis).map((s) => (
-                    <label key={s.id} className={cx("flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2", picked.includes(s.id) ? "border-brand-500 bg-brand-50" : "border-slate-200 bg-white")}>
-                      <input type="checkbox" className="mt-0.5 accent-teal-700" checked={picked.includes(s.id)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, s.id] : p.filter((x) => x !== s.id)))} />
-                      <span className="text-sm"><span className="font-medium">{s.name}</span><span className="block text-xs text-slate-500">{fmtMinutes(s.minutes)} · {fmtMoney(s.price)}</span></span>
-                    </label>
-                  ))}
-                </div>
+                {boxes.length > 0 ? (
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {boxes.map((s) => (
+                      <label key={s.id} className={cx("flex cursor-pointer items-start gap-2 rounded-md border px-3 py-2", picked.includes(s.id) ? "border-brand-500 bg-brand-50" : "border-slate-200 bg-white")}>
+                        <input type="checkbox" className="mt-0.5 accent-teal-700" checked={picked.includes(s.id)} onChange={(e) => setPicked((p) => (e.target.checked ? [...p, s.id] : p.filter((x) => x !== s.id)))} />
+                        <span className="text-sm">
+                          <span className="font-medium">{s.name}</span>
+                          {s.is_diagnosis && <span className="block text-xs text-slate-500">Find the cause before quoting a repair</span>}
+                          <span className="block text-xs text-slate-500">{fmtMinutes(s.minutes)} · {fmtMoney(s.price)}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                ) : !services.isLoading && (
+                  <p className="text-sm text-slate-500">
+                    {catalog.length ? "No services have been chosen for this screen yet." : "The service catalog is empty."} An owner or advisor can set this up under Settings → Services.
+                  </p>
+                )}
+                {others.length > 0 && (
+                  <Select className="mt-2 sm:max-w-xs" aria-label="Add another service" value="" placeholder={boxes.length ? "+ Add another service…" : "+ Add a service…"}
+                    onChange={(e) => { const id = e.target.value; if (id) { setExtra((x) => [...x, id]); setPicked((x) => [...x, id]); } }}
+                    options={others.map((s) => [s.id, `${s.name} (${fmtMinutes(s.minutes)} · ${fmtMoney(s.price)})`] as const)} />
+                )}
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <Field label="Mileage in"><Input inputMode="numeric" value={f.mileage_in} onChange={set("mileage_in")} /></Field>

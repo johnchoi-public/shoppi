@@ -62,9 +62,10 @@ This is the core flow. Sign in as an owner and click **+ New customer intake**.
 1. **Customer.** Type a name and phone number. If the phone or email matches an existing customer, the wizard offers that record instead of creating a duplicate. You can also choose *Search existing customers instead*.
 2. **Vehicle.** Enter a VIN and click **Decode** to fill in year, make, model, engine, fuel type and weight class. Check the result: fuel type decides which certifications a job needs, and weight class decides which bays can take the vehicle. No VIN? Fill the fields in by hand.
 3. **Concern & services.** Write the concern in the customer's words, then tick what the visit needs:
-   - **Diagnosis** (top of the list) when the cause isn't known yet. It's a normal service with a duration, so it can be scheduled.
-   - Any services from the catalog. You can combine them with Diagnosis.
-   - If you tick nothing, Diagnosis is added for you.
+   - The checkboxes are the services your shop chose for this screen (up to 12, in your order). A new shop starts with Diagnosis followed by the starter catalog. Change them under **Settings → Services → Intake screen**.
+   - **Diagnosis** when the cause isn't known yet. It's a normal service with a duration, so it can be scheduled, and it combines with any other service.
+   - Need something that isn't one of the checkboxes? Pick it from **+ Add another service**, which lists the rest of the catalog.
+   - If you tick nothing, Diagnosis is added for you (even if your shop took it off this screen).
 4. **Schedule.** The wizard lists times that already satisfy every rule: a mechanic certified for the work and on shift, a bay that fits the vehicle and is open, and parts in stock or due in. The first is marked **Best match**; the badges say why. Click **Book**, or **Skip scheduling for now**.
    - If nothing fits, it tells you why (for example, *no one holds the EV high-voltage certification that day*) and what would make it fit.
 5. **Done.** Open the work order, or start another intake.
@@ -171,7 +172,7 @@ Every change in the shop, newest first: who, what, when, and the before and afte
 | Tab | What it's for |
 |---|---|
 | **Shop** | Name, phone, address, timezone, opening hours, how many apprentices one supervisor may oversee, how long call transcripts are kept, and whether mechanics may read them. |
-| **Services** | The service catalog. Each service has steps with a duration, the bay equipment needed, the certifications required, and the parts used. This is what the scheduler works from. One service can be marked as the intake **Diagnosis** option. |
+| **Services** | The service catalog. Each service has steps with a duration, the bay equipment needed, the certifications required, and the parts used. This is what the scheduler works from. One service can be marked as the shop's **Diagnosis** service. Below the catalog, **Intake screen** lists the services offered as checkboxes on step 3 of an intake: add, remove and reorder them there (up to 12). Taking a service off that screen leaves it in the catalog. |
 | **Bays** | Each bay's size limits, lift capacity, equipment and its own opening hours. |
 | **Members** | Who has a login and their role. **+ Invite someone** creates a one-time link to send them (the app doesn't send email itself). |
 | **Integrations** | Optional connections: VIN decoding, parts catalogs, call transcripts, Google Calendar. Owners and advisors only. |
@@ -226,7 +227,7 @@ After **Create an account** (leave *Start with typical bays and a service catalo
 2. **Settings → Bays:** your bays, what each can lift, and its equipment.
 3. **Team → People & certifications:** your mechanics and the certifications they hold, with expiry dates.
 4. **Team → Shifts & time off:** who works when.
-5. **Settings → Services:** adjust durations, prices and required certifications to match how your shop works.
+5. **Settings → Services:** adjust durations, prices and required certifications to match how your shop works, and choose which services the intake screen offers.
 6. **Inventory → Parts:** stock levels and reorder points; link parts to services under Settings → Services.
 7. **Settings → Members:** invite your advisors and mechanics. Link each mechanic's login to their employee record so they see their own jobs.
 8. **Intake → Customer intake links:** a kiosk link for the front desk.
@@ -248,6 +249,7 @@ After **Create an account** (leave *Start with typical bays and a service catalo
 | Give a mechanic edit rights | **Requests → Edit access → + Grant access** |
 | See who changed something | **History**, or the History tab on the record |
 | Change the Diagnosis time or price | **Settings → Services** |
+| Choose or reorder the services offered during intake | **Settings → Services → Intake screen** |
 | Remove a customer or work order | Its page → **Delete** (owners and advisors) |
 | Add a team member's login | **Settings → Members → + Invite someone** (only an owner can add or change an owner) |
 | Change your password, or sign out your other devices | **Settings → Your account** |

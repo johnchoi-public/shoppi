@@ -214,6 +214,10 @@ def _friendly_integrity(e: IntegrityError) -> AppError:
         return Conflict("That bay is already booked at that time.")
     if "ck_part_on_hand" in msg:
         return Conflict("Not enough stock on hand.")
+    if "uq_service_intake_position" in msg:  # two people changed the intake screen at once
+        return Conflict("The intake screen was changed by someone else at the same time. Reload and try again.")
+    if "ck_service_intake_position" in msg:
+        return Invalid("The intake screen is full.")
     if "unique" in msg.lower():
         return Conflict("That already exists.")
     if "foreign key" in msg.lower():

@@ -12,7 +12,7 @@ from sqlalchemy import delete, or_, select
 
 from shoppi.core.commands import Conflict, Ctx, IdArg, Invalid, command, patch, query
 from shoppi.db.models import (
-    CertType, Employee, EmployeeCert, JobAssignment, Part, ServicePart, ServiceStep, ServiceType, Shift,
+    INTAKE_SCREEN_MAX, CertType, Employee, EmployeeCert, JobAssignment, Part, ServicePart, ServiceStep, ServiceType, Shift,
     StepCertRequirement, TimeOff, WorkOrderLine,
 )
 
@@ -356,16 +356,67 @@ class ServiceIn(BaseModel):
     description: str | None = None
     price: float | None = Field(default=None, ge=0)
     active: bool = True
-    # True = offer this service as "Diagnosis" during intake (replaces any other); omit to leave unchanged.
+    # True = this is the shop's Diagnosis service: the one added when an intake has a concern but
+    # no services, or asks for a diagnosis (replaces any other); omit to leave unchanged.
     is_diagnosis: bool | None = None
+    # True = show it as a checkbox on the intake screen (added after the ones already there),
+    # False = take it off; omit to leave unchanged. See services.set_intake for the order.
+    show_in_intake: bool | None = None
     steps: list[StepIn] = Field(min_length=1)
     parts: list[ServicePartIn] = []
+
+
+# ---- The intake screen ------------------------------------------------------------
+#
+# Step 3 of the intake wizard offers a short list of services as checkboxes. Which
+# ones, and in what order, is the shop's choice: `intake_position` on each service
+# (1..INTAKE_SCREEN_MAX; NULL = not on the screen). Being left off only affects
+# that screen: the service stays in the catalog and can still be added to an
+# intake or a work order. Every change renumbers the list from 1, and the database
+# refuses a duplicate or out-of-range position, so two changes landing at once
+# can't overfill the screen (the later one is told to reload).
+
+
+def intake_screen(ctx: Ctx) -> list[ServiceType]:
+    """The services on the intake screen, in the order they are shown."""
+    return list(ctx.tx.scalars(select(ServiceType).where(ServiceType.intake_position.is_not(None))
+                               .order_by(ServiceType.intake_position, ServiceType.name)))
+
+
+def _set_intake_screen(ctx: Ctx, services: list[ServiceType]) -> None:
+    """Make exactly these services the intake screen, in this order."""
+    keep = {s.id for s in services}
+    for other in intake_screen(ctx):
+        if other.id not in keep:
+            other.intake_position = None
+    for position, svc in enumerate(services, start=1):
+        if svc.intake_position != position:
+            svc.intake_position = position
+    ctx.tx.flush()
+
+
+def _add_to_intake_screen(ctx: Ctx, svc: ServiceType, *, if_room: bool = False) -> None:
+    """Put a service at the end of the intake screen (no-op if it is already on it)."""
+    if svc.intake_position is not None:
+        return
+    shown = intake_screen(ctx)
+    if len(shown) >= INTAKE_SCREEN_MAX:
+        if if_room:
+            return
+        raise Invalid(f"The intake screen already shows {INTAKE_SCREEN_MAX} services. Take one off before adding another.")
+    _set_intake_screen(ctx, [*shown, svc])
+
+
+def _remove_from_intake_screen(ctx: Ctx, svc: ServiceType) -> None:
+    """Take a service off the intake screen; the ones after it move up."""
+    if svc.intake_position is not None:
+        _set_intake_screen(ctx, [s for s in intake_screen(ctx) if s.id != svc.id])
 
 
 def ensure_diagnosis_service(ctx: Ctx) -> ServiceType:
     """The shop's Diagnosis service, created with sensible defaults the first time it
     is needed. It is an ordinary catalog service: owners can change its time, price
-    and requirements under Settings -> Services."""
+    and requirements under Settings -> Services, and take it off the intake screen."""
     svc = ctx.tx.scalar(select(ServiceType).where(ServiceType.is_diagnosis).order_by(ServiceType.active.desc(), ServiceType.created_at))
     if svc is None:
         svc = ServiceType(name="Diagnosis", description="Find the cause of the customer's concern before quoting a repair.", is_diagnosis=True)
@@ -373,6 +424,8 @@ def ensure_diagnosis_service(ctx: Ctx) -> ServiceType:
         ctx.tx.flush()
         ctx.tx.add(ServiceStep(service_type_id=svc.id, seq=1, name="Diagnosis", minutes=60))
         ctx.tx.flush()
+        # A newly made Diagnosis starts out on the intake screen, when there is room for it.
+        _add_to_intake_screen(ctx, svc, if_room=True)
     return svc
 
 
@@ -413,6 +466,15 @@ def services_save(ctx: Ctx, args: ServiceIn) -> dict:
                 other.is_diagnosis = False
         svc.is_diagnosis = args.is_diagnosis
         ctx.tx.flush()
+    if not svc.active:
+        # A hidden service is offered nowhere, so it can't hold a place on the intake screen.
+        if args.show_in_intake:
+            raise Invalid("A hidden service can't be shown on the intake screen. Restore it first.")
+        _remove_from_intake_screen(ctx, svc)
+    elif args.show_in_intake is True:
+        _add_to_intake_screen(ctx, svc)
+    elif args.show_in_intake is False:
+        _remove_from_intake_screen(ctx, svc)
 
     existing = ctx.tx.scalars(select(ServiceStep).where(ServiceStep.service_type_id == svc.id).order_by(ServiceStep.seq)).all()
     # Steps already referenced by scheduled jobs are updated in place, by position, never deleted.
@@ -462,7 +524,33 @@ class ArchiveArg(BaseModel):
 def services_archive(ctx: Ctx, args: ArchiveArg) -> dict:
     svc = ctx.get(ServiceType, args.id, "Service")
     svc.active = not args.archived
+    if args.archived:
+        # Hiding it also takes it off the intake screen. Restoring doesn't put it back:
+        # its place may have been given to something else in the meantime.
+        _remove_from_intake_screen(ctx, svc)
     return {"ok": True}
+
+
+class IntakeScreenIn(BaseModel):
+    service_ids: list[UUID] = Field(
+        description=f"The services to show as checkboxes on the intake screen, in the order to show them (at most {INTAKE_SCREEN_MAX}).")
+
+
+@command("services.set_intake", vertical="services", agent=False,
+         description="Choose which services appear as checkboxes on the intake screen, and in what order.")
+def services_set_intake(ctx: Ctx, args: IntakeScreenIn) -> dict:
+    """Replaces the whole list, so one command covers adding, removing and reordering."""
+    if len(set(args.service_ids)) != len(args.service_ids):
+        raise Invalid("A service can only be on the intake screen once.")
+    if len(args.service_ids) > INTAKE_SCREEN_MAX:
+        raise Invalid(f"The intake screen can show at most {INTAKE_SCREEN_MAX} services.")
+    services = [ctx.get(ServiceType, service_id, "Service") for service_id in args.service_ids]
+    for svc in services:
+        if not svc.active:
+            raise Invalid(f"{svc.name} is hidden. Restore it before putting it on the intake screen.")
+    _set_intake_screen(ctx, services)
+    return {"services": [{"id": str(s.id), "name": s.name, "intake_position": s.intake_position} for s in services],
+            "max": INTAKE_SCREEN_MAX}
 
 
 def default_open_time(ctx: Ctx, weekday: int) -> tuple[time, time] | None:

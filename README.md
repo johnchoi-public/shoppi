@@ -10,7 +10,7 @@ parts — with an assistant that can look things up and draft changes.
 
 - **Built-in calendar** (month / week / day / agenda, by mechanic, by bay). No external calendar needed.
 - **Scheduling that knows the rules.** Jobs are only offered to mechanics whose certifications are valid on the day, in a bay that fits the vehicle and is open, when parts are on hand or due in. If nothing fits, it says why.
-- **Customer intake** as a five-step staff wizard and as a separate customer-facing form (kiosk or link) that lands in a review queue. A **Diagnosis** service is always on offer, and is added automatically when only a concern is entered, so every visit can be scheduled.
+- **Customer intake** as a five-step staff wizard and as a separate customer-facing form (kiosk or link) that lands in a review queue. Each shop chooses which services (up to 12) the wizard offers as checkboxes, and in what order; the rest of the catalog is a dropdown away. A **Diagnosis** service is added automatically when only a concern is entered, so every visit can be scheduled.
 - **Customers, vehicles and work orders**, with VIN decoding to fill in the vehicle details the scheduler depends on.
 - **Bays** as first-class resources: own hours, size limits, equipment, closures, live status board.
 - **Inventory**: stock, reservations for booked jobs, purchase orders, reorder suggestions, parts-catalog search.
@@ -35,7 +35,7 @@ The first version was a single-user calendar chatbot. It has been rebuilt as a p
 | Plain-JS week view | React + Vite + TypeScript app, plus a login-free customer intake form |
 | — | Integration framework: VIN decoding, parts catalogs, signed transcript webhooks, Google Calendar |
 
-Most recent additions: the Diagnosis option in intake, deleting customers and work orders (owners and advisors only), a ready-made dev login, and sign-in that still works when the browser refuses the session cookie.
+Most recent additions: a per-shop choice of the services offered on the intake screen, the Diagnosis option in intake, deleting customers and work orders (owners and advisors only), a ready-made dev login, and sign-in that still works when the browser refuses the session cookie.
 
 ## Setup
 
@@ -251,7 +251,7 @@ Call-recording consent rules differ by state. The app records whether consent wa
 pytest
 ```
 
-139 tests covering shop isolation, permissions and change requests, the scheduling rules, each feature area, the web layer, and the security behaviour (request limits, accounts and sign-in throttling, overrides, who sees history, deletion, response headers). They need the `shoppi_test` database from `scripts/setup_db.sh` (row-level security and booking constraints can't be exercised on anything but Postgres). They don't need Ollama, Google or network access.
+150 tests covering shop isolation, permissions and change requests, the scheduling rules, each feature area, the web layer, and the security behaviour (request limits, accounts and sign-in throttling, overrides, who sees history, deletion, response headers). They need the `shoppi_test` database from `scripts/setup_db.sh` (row-level security and booking constraints can't be exercised on anything but Postgres). They don't need Ollama, Google or network access.
 
 ## Deploying
 

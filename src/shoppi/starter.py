@@ -67,6 +67,9 @@ def install_starter(actor: Actor) -> dict:
     ]
     for svc in catalog:
         services[svc["name"]] = _ok(execute(actor, "services.save", svc))["id"]
-    # The general "Diagnosis" option offered in the intake wizard.
+    # The general "Diagnosis" service: added to an intake that names a concern but no services.
     services["Diagnosis"] = _ok(execute(actor, "services.ensure_diagnosis"))["id"]
+    # What step 3 of the intake wizard offers as checkboxes: Diagnosis first, then the
+    # catalog (exactly fills the screen). The shop changes this under Settings -> Services.
+    _ok(execute(actor, "services.set_intake", {"service_ids": [services["Diagnosis"], *(services[svc["name"]] for svc in catalog)]}))
     return {"bays": bays, "services": services, "certs": certs}

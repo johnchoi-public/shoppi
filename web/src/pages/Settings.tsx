@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { get, post } from "../api";
 import { useCan, useMe, useQ, useRun } from "../store";
-import { cx, fmtDateTime, fmtMinutes, fmtMoney, GVWR_CLASSES, POWERTRAINS, WEEKDAYS } from "../lib";
+import { cx, fmtDateTime, fmtMinutes, fmtMoney, GVWR_CLASSES, INTAKE_SCREEN_MAX, POWERTRAINS, WEEKDAYS } from "../lib";
 import { Badge, Button, Card, Checkbox, Empty, Field, Input, Loading, Modal, Notice, PageHeader, Select, StatusBadge, Table, Tabs, Textarea, useForm, useToast } from "../ui";
 import { CloseBayModal } from "./Bays";
 
@@ -204,7 +204,7 @@ function Services() {
         <Table head={["Service", "Time", "Price", "Needs", ""]} empty={!services.data?.length && <Empty title="No services yet" />}>
           {(services.data ?? []).map((s) => (
             <tr key={s.id} className={s.active ? "" : "opacity-50"}>
-              <td className="td"><span className="font-medium text-slate-900">{s.name}</span>{s.is_diagnosis && <span className="ml-2"><Badge tone="teal">intake diagnosis</Badge></span>}{s.steps.length > 1 && <div className="text-xs text-slate-500">{s.steps.map((x: any) => x.name).join(" → ")}</div>}</td>
+              <td className="td"><span className="font-medium text-slate-900">{s.name}</span>{s.is_diagnosis && <span className="ml-2"><Badge tone="teal">diagnosis</Badge></span>}{s.steps.length > 1 && <div className="text-xs text-slate-500">{s.steps.map((x: any) => x.name).join(" → ")}</div>}</td>
               <td className="td whitespace-nowrap">{fmtMinutes(s.minutes)}</td><td className="td">{fmtMoney(s.price)}</td>
               <td className="td">
                 <div className="flex flex-wrap gap-1">
@@ -218,21 +218,101 @@ function Services() {
           ))}
         </Table>
       </div>
-      {editing && <ServiceModal service={editing === "new" ? undefined : editing} onClose={() => setEditing(null)} />}
+      <IntakeScreen services={services.data ?? []} canEdit={can.edit("services")} />
+      {editing && <ServiceModal service={editing === "new" ? undefined : editing} onScreen={(services.data ?? []).filter((s) => s.intake_position != null).length} onClose={() => setEditing(null)} />}
     </>
+  );
+}
+
+/**
+ * Which services step 3 of the intake wizard offers as checkboxes, and in what order.
+ * Every change is saved straight away as the whole list (services.set_intake).
+ */
+function IntakeScreen({ services, canEdit }: { services: any[]; canEdit: boolean }) {
+  const run = useRun();
+  const saved = services.filter((s) => s.intake_position != null).sort((a, b) => a.intake_position - b.intake_position).map((s) => s.id as string);
+  const savedKey = saved.join(",");
+  // Shown from local state so a second click works from what the first one did,
+  // without waiting for the list to be re-read; it follows the server whenever that changes.
+  const [ids, setIds] = useState<string[]>(saved);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setIds(saved), [savedKey]);
+
+  const byId = new Map(services.map((s) => [s.id as string, s]));
+  const shown = ids.map((id) => byId.get(id)).filter(Boolean) as any[];
+  const available = services.filter((s) => s.active && !ids.includes(s.id));
+  const full = shown.length >= INTAKE_SCREEN_MAX;
+
+  async function save(next: string[], ok?: string) {
+    setIds(next);
+    setBusy(true);
+    const r = await run("services.set_intake", { service_ids: next }, { ok });
+    setBusy(false);
+    if (!r) setIds(saved); // refused, or sent for approval: nothing has changed yet
+  }
+  const move = (i: number, by: number) => {
+    const next = shown.map((s) => s.id);
+    [next[i], next[i + by]] = [next[i + by], next[i]];
+    save(next);
+  };
+
+  return (
+    <Card className="mt-4" title={<span className="flex items-center gap-2">Intake screen<Badge tone={full ? "amber" : "slate"}>{shown.length} of {INTAKE_SCREEN_MAX}</Badge></span>}>
+      <p className="mb-3 text-sm text-slate-500">
+        The services offered as checkboxes on step 3 of a new customer intake (“Concern &amp; services”), in this order, up to {INTAKE_SCREEN_MAX}.
+        Removing one here only takes it off that screen: it stays in the catalog, and can still be picked during an intake from “Add another service”.
+      </p>
+      {shown.length === 0 ? (
+        <p className="rounded-md border border-dashed border-slate-300 px-3 py-4 text-center text-sm text-slate-500">No services are on the intake screen. Staff can still describe the concern and add any service from the list there.</p>
+      ) : (
+        <ol className="divide-y divide-slate-100 rounded-md border border-slate-200">
+          {shown.map((s, i) => (
+            <li key={s.id} className="flex items-center gap-3 px-3 py-1.5 text-sm">
+              <span className="w-5 shrink-0 text-right tabular-nums text-slate-400">{i + 1}</span>
+              <span className="min-w-0 flex-1">
+                <span className="font-medium text-slate-900">{s.name}</span>
+                {s.is_diagnosis && <span className="ml-2"><Badge tone="teal">diagnosis</Badge></span>}
+                <span className="ml-2 text-xs whitespace-nowrap text-slate-500">{fmtMinutes(s.minutes)} · {fmtMoney(s.price)}</span>
+              </span>
+              {canEdit && (
+                <span className="flex shrink-0 items-center gap-1">
+                  <Button size="sm" variant="ghost" aria-label={`Move ${s.name} up`} title="Move up" disabled={busy || i === 0} onClick={() => move(i, -1)}>↑</Button>
+                  <Button size="sm" variant="ghost" aria-label={`Move ${s.name} down`} title="Move down" disabled={busy || i === shown.length - 1} onClick={() => move(i, 1)}>↓</Button>
+                  <Button size="sm" variant="ghost" aria-label={`Remove ${s.name} from the intake screen`} disabled={busy} onClick={() => save(shown.filter((x) => x.id !== s.id).map((x) => x.id), `${s.name} taken off the intake screen.`)}>Remove</Button>
+                </span>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+      {canEdit && (full
+        ? <p className="mt-3 text-xs text-slate-500">The screen is full. Remove a service to make room for another.</p>
+        : available.length > 0 && (
+          <Select className="mt-3 sm:max-w-sm" aria-label="Add a service to the intake screen" value="" disabled={busy} placeholder="+ Add a service to the intake screen…"
+            onChange={(e) => { const s = byId.get(e.target.value); if (s) save([...shown.map((x) => x.id), s.id], `${s.name} added to the intake screen.`); }}
+            options={available.map((s) => [s.id, s.name] as const)} />
+        ))}
+    </Card>
   );
 }
 
 const newStep = () => ({ name: "", minutes: "60", hands_on: true, needs_bay: true, bay_capability: "", holds_bay: true, same_mechanic_as_prev: false, requirements: [] as any[] });
 
-function ServiceModal({ service, onClose }: { service?: any; onClose: () => void }) {
+function ServiceModal({ service, onScreen, onClose }: { service?: any; onScreen: number; onClose: () => void }) {
   const run = useRun();
   const certs = useQ<any[]>("cert_types.list");
   const bays = useQ<any>("bays.list");
   const parts = useQ<any[]>("parts.list");
-  const [f, set] = useForm({ name: service?.name ?? "", price: service?.price != null ? String(service.price) : "", description: service?.description ?? "", is_diagnosis: !!service?.is_diagnosis });
+  // The intake screen: a service already on it can stay; otherwise it needs a free place, and the service must not be hidden.
+  const alreadyShown = service?.intake_position != null;
+  const hidden = !!service && !service.active;
+  const canShow = !hidden && (alreadyShown || onScreen < INTAKE_SCREEN_MAX);
+  // A new service starts out on the intake screen when there is room for it.
+  const [f, set] = useForm({ name: service?.name ?? "", price: service?.price != null ? String(service.price) : "", description: service?.description ?? "", is_diagnosis: !!service?.is_diagnosis,
+    show_in_intake: service ? alreadyShown : canShow });
   const [steps, setSteps] = useState<any[]>(service ? service.steps.map((s: any) => ({ ...s, minutes: String(s.minutes), bay_capability: s.bay_capability ?? "", requirements: s.requirements.map((r: any) => ({ ...r, applies_powertrain: r.applies_powertrain ?? "", applies_min_class: r.applies_min_class ? String(r.applies_min_class) : "" })) })) : [{ ...newStep(), name: "" }]);
   const [needs, setNeeds] = useState<any[]>(service?.parts.map((p: any) => ({ part_id: p.part_id, qty: String(p.qty) })) ?? []);
+  const showInIntake = canShow && f.show_in_intake;
   const patch = (i: number, change: any) => setSteps((all) => all.map((s, j) => (j === i ? { ...s, ...change } : s)));
   const patchReq = (i: number, k: number, change: any) => patch(i, { requirements: steps[i].requirements.map((r: any, j: number) => (j === k ? { ...r, ...change } : r)) });
 
@@ -240,6 +320,8 @@ function ServiceModal({ service, onClose }: { service?: any; onClose: () => void
     const payload = {
       id: service?.id, name: f.name, description: f.description || null, price: f.price ? Number(f.price) : null, active: service?.active ?? true,
       is_diagnosis: f.is_diagnosis,
+      // Only said when it is new or was changed here, so saving an old form can't undo someone else's change to the intake screen.
+      show_in_intake: !service || showInIntake !== alreadyShown ? showInIntake : undefined,
       steps: steps.map((s) => ({
         name: s.name || f.name, minutes: Number(s.minutes || 60), hands_on: s.hands_on, needs_bay: s.needs_bay, bay_capability: s.bay_capability || null,
         holds_bay: s.holds_bay, same_mechanic_as_prev: s.same_mechanic_as_prev,
@@ -255,7 +337,11 @@ function ServiceModal({ service, onClose }: { service?: any; onClose: () => void
       <div className="mb-4 grid grid-cols-3 gap-3">
         <Field label="Name" className="col-span-2"><Input autoFocus value={f.name} onChange={set("name")} /></Field>
         <Field label="Price"><Input inputMode="decimal" value={f.price} onChange={set("price")} /></Field>
-        <div className="col-span-3"><Checkbox label="Offer this as the “Diagnosis” option in customer intake (one service per shop)" checked={f.is_diagnosis} onChange={set("is_diagnosis")} /></div>
+        <div className="col-span-3">
+          <Checkbox label="Show as a checkbox on the intake screen" checked={showInIntake} disabled={!canShow} onChange={set("show_in_intake")} />
+          {!canShow && <p className="mt-0.5 ml-6 text-xs text-slate-500">{hidden ? "This service is hidden. Restore it first." : `The intake screen is full (${INTAKE_SCREEN_MAX} of ${INTAKE_SCREEN_MAX}). Take a service off it first, under “Intake screen”.`}</p>}
+        </div>
+        <div className="col-span-3"><Checkbox label="This is the shop's “Diagnosis” service: added automatically when an intake gives a concern but no services (one per shop)" checked={f.is_diagnosis} onChange={set("is_diagnosis")} /></div>
       </div>
 
       {steps.map((s, i) => (

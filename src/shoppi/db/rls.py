@@ -17,6 +17,7 @@ from __future__ import annotations
 from sqlalchemy import Connection, text
 
 from shoppi.db.base import Base, is_tenant_table
+from shoppi.db.models import INTAKE_SCREEN_MAX
 
 APP_ROLE = "shoppi_app"
 
@@ -201,6 +202,13 @@ CONSTRAINTS = {
     "bay_closures": [("ck_bay_closure_time", "CHECK (ends_at > starts_at)")],
     "calendar_events": [("ck_event_time", "CHECK (ends_at > starts_at)")],
     "parts": [("ck_part_on_hand", "CHECK (on_hand >= 0)")],
+    # The intake screen: positions 1..N, each used once per shop, so a shop can never
+    # end up with more than N services on it however the writes interleave. The
+    # uniqueness is checked at commit, so a command can reorder rows freely.
+    "service_types": [
+        ("ck_service_intake_position", f"CHECK (intake_position BETWEEN 1 AND {INTAKE_SCREEN_MAX})"),
+        ("uq_service_intake_position", "UNIQUE (shop_id, intake_position) DEFERRABLE INITIALLY DEFERRED"),
+    ],
 }
 
 # Policies for the tables that are not plain tenant tables.

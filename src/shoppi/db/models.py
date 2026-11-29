@@ -269,8 +269,20 @@ class ServiceType(TenantMixin, Base):
     description: Mapped[str | None] = mapped_column(Text)
     price: Mapped[Decimal | None] = mapped_column(Money)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
-    # The service offered as "Diagnosis" during customer intake (at most one per shop).
+    # The shop's "Diagnosis" service: the one added to an intake that gives a concern but
+    # no services, or asks for a diagnosis (at most one per shop).
     is_diagnosis: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # Where this service sits among the checkboxes on step 3 of the intake wizard:
+    # 1..INTAKE_SCREEN_MAX, in the order the shop chose; NULL = not on that screen
+    # (still in the catalog). Unique per shop, see CONSTRAINTS in db/rls.py.
+    intake_position: Mapped[int | None] = mapped_column(Integer)
+
+
+# The most services a shop can put on the intake screen. Also written into a CHECK
+# constraint (db/rls.py), which is only created when missing: changing this number
+# needs a migration that replaces ck_service_intake_position. The UI has its own
+# copy in web/src/lib.ts.
+INTAKE_SCREEN_MAX = 12
 
 
 class ServiceStep(TenantMixin, Base):
