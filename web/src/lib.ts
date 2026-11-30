@@ -64,6 +64,27 @@ export const fromInput = (s: string) => (s ? (s.length === 16 ? s + ":00" : s) :
 export const titleCase = (s: string) => s.replace(/_/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 export const cx = (...parts: (string | false | null | undefined)[]) => parts.filter(Boolean).join(" ");
 
+// Time zones a shop can pick, as [IANA name, label]. The backend stores the IANA name.
+export const TIMEZONES = [
+  ["America/New_York", "Eastern Time"],
+  ["America/Chicago", "Central Time"],
+  ["America/Denver", "Mountain Time"],
+  ["America/Phoenix", "Mountain Standard Time (Arizona, no DST)"],
+  ["America/Los_Angeles", "Pacific Time"],
+  ["America/Anchorage", "Alaska Time"],
+  ["Pacific/Honolulu", "Hawaii-Aleutian Time"],
+  ["America/Toronto", "Eastern Time (Canada)"],
+  ["America/Vancouver", "Pacific Time (Canada)"],
+  ["Europe/London", "UK Time (GMT/BST)"],
+] as const;
+
+/** Display label for a shop's zone; falls back to the IANA name for zones not in the list. */
+export const tzLabel = (tz: string) => TIMEZONES.find(([z]) => z === tz)?.[1] ?? tz.replace(/_/g, " ");
+
+/** Dropdown options, with `current` prepended when it isn't in the list so it's never silently changed. */
+export const tzOptions = (current: string): (readonly [string, string])[] =>
+  TIMEZONES.some(([z]) => z === current) ? [...TIMEZONES] : [[current, tzLabel(current)], ...TIMEZONES];
+
 export const GVWR_CLASSES = [
   [1, "Class 1 · up to 6,000 lb (cars, small SUVs)"],
   [2, "Class 2 · 6,001–10,000 lb (full-size pickups, vans)"],

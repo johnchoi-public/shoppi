@@ -4,7 +4,7 @@
 import { useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useCan, useMe, useNow, useQ, useRun } from "../store";
-import { addDays, addMinutes, cx, fmtDay, fmtRange, fmtTime, fromInput, iso, isoDate, minutesOfDay, parse, sameDay, startOfDay, startOfMonth, startOfWeek, toInput } from "../lib";
+import { addDays, addMinutes, cx, fmtDay, fmtRange, fmtTime, fromInput, iso, isoDate, minutesOfDay, parse, sameDay, startOfDay, startOfMonth, startOfWeek, toInput, tzLabel } from "../lib";
 import { AccessBanner, EntityHistory, useScheduleCommand } from "../parts/shared";
 import { Badge, Button, Checkbox, Drawer, Field, Input, Loading, Modal, PageHeader, Select, StatusBadge, Textarea, useForm } from "../ui";
 
@@ -129,7 +129,7 @@ export function CalendarPage() {
   return (
     <div className="flex h-full flex-col">
       {sched.modal}
-      <PageHeader title="Calendar" subtitle={`All times are ${me.shop.timezone.replace(/_/g, " ")} time.`}
+      <PageHeader title="Calendar" subtitle={`All times are in ${tzLabel(me.shop.timezone)}.`}
         actions={<Button variant="primary" onClick={() => setCreating({ start: iso(new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate(), 9)), end: iso(new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate(), 10)) })}>+ New event</Button>} />
       <AccessBanner vertical="schedule" />
 

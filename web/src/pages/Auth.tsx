@@ -2,7 +2,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { endSession, get, post, startSession } from "../api";
-import { Button, Checkbox, Field, Input, Loading, Notice, useForm } from "../ui";
+import { tzOptions } from "../lib";
+import { Button, Checkbox, Field, Input, Loading, Notice, Select, useForm } from "../ui";
 
 function AuthLayout({ title, subtitle, children }: { title: string; subtitle?: ReactNode; children: ReactNode }) {
   return (
@@ -100,15 +101,12 @@ export function Login() {
   );
 }
 
-const TIMEZONES = ["America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu", "America/Toronto", "America/Vancouver", "Europe/London"];
-
 export function Signup() {
   const guess = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const [f, set] = useForm({ shop_name: "", name: "", email: "", password: "", timezone: guess || "America/New_York", starter: true });
   const [sent, setSent] = useState(false);
   const config = useAuthConfig();
   const { submit, error, busy } = useSubmit(() => post("/api/auth/signup", f), "/", () => setSent(true));
-  const zones = TIMEZONES.includes(f.timezone) ? TIMEZONES : [f.timezone, ...TIMEZONES];
   if (config.data && !config.data.signup) {
     return (
       <AuthLayout title="Sign-up is closed">
@@ -136,7 +134,7 @@ export function Signup() {
         <Field label="Email"><Input type="email" required autoComplete="email" value={f.email} onChange={set("email")} /></Field>
         <Field label="Password" hint="At least 8 characters."><Input type="password" required minLength={8} autoComplete="new-password" value={f.password} onChange={set("password")} /></Field>
         <Field label="Shop timezone" hint="All times in the app are shown in this timezone.">
-          <select className="input" value={f.timezone} onChange={set("timezone")}>{zones.map((z) => <option key={z}>{z}</option>)}</select>
+          <Select value={f.timezone} onChange={set("timezone")} options={tzOptions(f.timezone)} />
         </Field>
         <Checkbox label="Start with typical bays and a service catalog (you can edit them)" checked={f.starter} onChange={set("starter")} />
         <Button type="submit" variant="primary" className="w-full" busy={busy}>Create shop</Button>

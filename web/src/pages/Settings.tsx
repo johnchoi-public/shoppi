@@ -3,7 +3,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { get, post } from "../api";
 import { useCan, useMe, useQ, useRun } from "../store";
-import { cx, fmtDateTime, fmtMinutes, fmtMoney, GVWR_CLASSES, INTAKE_SCREEN_MAX, POWERTRAINS, WEEKDAYS, WEEKDAYS_SUNDAY_FIRST } from "../lib";
+import { cx, fmtDateTime, fmtMinutes, fmtMoney, GVWR_CLASSES, INTAKE_SCREEN_MAX, POWERTRAINS, tzOptions, WEEKDAYS, WEEKDAYS_SUNDAY_FIRST } from "../lib";
 import { Badge, Button, Card, Checkbox, Empty, Field, Input, Loading, Modal, Notice, PageHeader, Select, StatusBadge, Table, Tabs, Textarea, useForm, useToast } from "../ui";
 import { CloseBayModal } from "./Bays";
 
@@ -135,7 +135,7 @@ function ShopForm({ shop, canEdit, run }: { shop: any; canEdit: boolean; run: an
           <Field label="Shop name"><Input value={f.name} onChange={set("name")} disabled={!canEdit} /></Field>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Phone"><Input value={f.phone} onChange={set("phone")} disabled={!canEdit} /></Field>
-            <Field label="Timezone" hint="IANA name, e.g. America/Chicago"><Input value={f.timezone} onChange={set("timezone")} disabled={!canEdit} /></Field>
+            <Field label="Timezone"><Select value={f.timezone} onChange={set("timezone")} disabled={!canEdit} options={tzOptions(shop.timezone)} /></Field>
           </div>
           <Field label="Address"><Input value={f.address} onChange={set("address")} disabled={!canEdit} /></Field>
         </div>
