@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { ApiError, cmd, q } from "../api";
 import { useCan, useMe, useNow, useQ, useRun } from "../store";
-import { GVWR_CLASSES, POWERTRAINS, addDays, fmtDateTime, fmtMinutes, fmtRange, fmtTime, isoDate } from "../lib";
+import { GVWR_CLASSES, POWERTRAINS, addDays, fmtDateTime, fmtMinutes, fmtRange, fmtTime, isoDate, tzLabel } from "../lib";
 import { Badge, Button, Diff, Empty, Field, Input, Loading, Modal, Notice, Select, Textarea, useForm, useToast } from "../ui";
 
 // ---- Permissions ------------------------------------------------------------------
@@ -223,7 +223,7 @@ export function SlotPicker({ workOrderId, onBooked }: { workOrderId: string; onB
       <div className="mb-3 flex flex-wrap items-end gap-3">
         <Field label="Not before"><Input type="date" min={today} value={f.from} onChange={set("from")} /></Field>
         <Field label="Look ahead"><Select value={f.days} onChange={set("days")} options={[["3", "3 days"], ["7", "1 week"], ["14", "2 weeks"], ["30", "30 days"]]} /></Field>
-        {d && <p className="pb-2 text-xs text-slate-500">Times shown in {me.shop.timezone.replace(/_/g, " ")}.</p>}
+        {d && <p className="pb-2 text-xs text-slate-500">Times shown in {tzLabel(me.shop.timezone)}.</p>}
       </div>
 
       {slots.isLoading && <Loading />}
